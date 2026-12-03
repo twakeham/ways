@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FlowEdge, FlowGraph, FlowNode } from '@ways/schema';
-import { computeLayout, SOCKET_RADIUS, type LayoutResult } from './layout';
+import { computeLayout, layoutKey, SOCKET_RADIUS, type LayoutResult } from './layout';
+import { MIN_HEIGHT, nodeSize } from './nodeSize';
 
 const node = (id: string, type: FlowNode['type'] = 'step', extra: Partial<FlowNode> = {}): FlowNode => ({ id, type, title: id, position: { x: 0, y: 0 }, ...extra });
 const edge = (source: string, target: string, label?: string): FlowEdge => ({ id: `${source}-${target}`, source, target, ...(label ? { label } : {}) });
@@ -97,5 +98,30 @@ describe('computeLayout', () => {
     expect(l.edges.get('b-e')).toMatchObject({ source: 'grp', target: 'e' });
     expect(l.edges.get('a-b')!.hidden).toBe(true);
     expect(l.nodes.has('a')).toBe(false);
+  });
+
+  it('grows nodes vertically to fit long titles and keeps the chain from overlapping', async () => {
+    const long = 'Escalate to the Senior Team Leader Waste or the Waste Management Coordinator';
+    const g = graph(
+      [node('s', 'start'), node('a', 'step', { title: 'Short' }), node('b', 'step', { title: long }), node('d', 'decision', { title: long }), node('e', 'end', { title: long, end: { outcome: 'Escalated' } })],
+      [edge('s', 'a'), edge('a', 'b'), edge('b', 'd'), edge('d', 'e')],
+    );
+    const l = await computeLayout(g);
+    const [a, b, d, e] = ['a', 'b', 'd', 'e'].map((id) => abs(g, l, id));
+    expect(a.h).toBe(MIN_HEIGHT.step);
+    expect(b.h).toBeGreaterThan(MIN_HEIGHT.step);
+    expect(d.h).toBeGreaterThan(MIN_HEIGHT.decision);
+    expect(e.h).toBeGreaterThan(MIN_HEIGHT.end);
+    expect(b.h).toBe(nodeSize(g.nodes[2]).h);
+    expect(d.y).toBeGreaterThan(b.y + b.h);
+    expect(e.y).toBeGreaterThan(d.y + d.h);
+  });
+
+  it('re-runs layout when a title change alters a node height', () => {
+    const g = graph([node('s', 'start'), node('a')], [edge('s', 'a')]);
+    const renamed = { ...g, nodes: [g.nodes[0], { ...g.nodes[1], title: 'b' }] };
+    const grown = { ...g, nodes: [g.nodes[0], { ...g.nodes[1], title: 'A much longer title that has to wrap over several lines of the box' }] };
+    expect(layoutKey(renamed)).toBe(layoutKey(g));
+    expect(layoutKey(grown)).not.toBe(layoutKey(g));
   });
 });

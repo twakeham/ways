@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { applyEdgeChanges, applyNodeChanges, type Connection, type EdgeChange, type NodeChange } from '@xyflow/react';
 import type { FlowEdge, FlowGraph, FlowNode, LayoutMode, NodeType } from '@ways/schema';
-import { DEFAULT_SIZES, edgeLabel, fromRF, sortParentsFirst, toRFEdge, toRFNodes, withLayout, type RFEdge, type RFNode } from '../flow/convert';
+import { COLLAPSED_GROUP, DEFAULT_SIZES, edgeLabel, fromRF, sortParentsFirst, toRFEdge, toRFNodes, withLayout, type RFEdge, type RFNode } from '../flow/convert';
 import type { LayoutResult } from '../flow/layout';
 import { uid } from '../lib/utils';
 
@@ -206,7 +206,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         const node = { ...n.data.node, ...patch };
         const next: RFNode = { ...n, data: { ...n.data, node } };
         if (node.type === 'group') {
-          const size = node.group?.collapsed ? { w: 220, h: 44 } : node.size ?? DEFAULT_SIZES.group;
+          const size = node.group?.collapsed ? COLLAPSED_GROUP : node.size ?? DEFAULT_SIZES.group;
           Object.assign(next, { width: size.w, height: size.h, style: { ...n.style, width: size.w, height: size.h } });
         }
         return next;

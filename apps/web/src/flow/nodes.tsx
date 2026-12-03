@@ -5,6 +5,7 @@ import type { FlowNode } from '@ways/schema';
 import { cn } from '../lib/utils';
 import type { RFNode, WayNodeData } from './convert';
 import { boxStyle, DASH, DEFAULT_ICON_COLOR, hasColors, nodeIcon } from './styles';
+import { boxPadding, nodeSize, showOutcome } from './nodeSize';
 
 function statusCls(d: WayNodeData) {
   const custom = hasColors(d.node.style);
@@ -72,24 +73,28 @@ function Box({
   handles?: 'both' | 'in' | 'out';
 }) {
   const shape = data.node.style?.shape ?? defaultShape;
+  const { h } = nodeSize(data.node);
+  const pad = boxPadding(data.node);
   return (
     <div
       className={cn(
-        'relative flex w-[200px] items-center gap-2 overflow-visible border border-slate-300 bg-white px-3 py-1.5 text-sm shadow-sm transition-shadow dark:border-slate-600 dark:bg-slate-800',
+        'relative flex w-[200px] items-center gap-2 overflow-visible border border-slate-300 bg-white py-1.5 text-sm shadow-sm transition-shadow dark:border-slate-600 dark:bg-slate-800',
         SHAPE_CLS[shape],
         selected && 'ring-2 ring-accent',
         statusCls(data),
         diffCls(data),
         className,
       )}
-      style={customStyle(data)}
+      style={{ height: h, paddingLeft: pad.left, paddingRight: pad.right, ...customStyle(data) }}
     >
       {(handles === 'both' || handles === 'in') && <Handle type="target" position={Position.Top} className={handleCls} isConnectable={!!data.editable} />}
       <NodeIcon node={data.node} />
-      <span className={cn('line-clamp-2 min-w-0 flex-1 leading-tight', data.node.style?.bold ? 'font-bold' : 'font-medium')} title={data.node.title}>
-        {data.node.title || <em className="opacity-60">Untitled</em>}
-      </span>
-      {children}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className={cn('break-words leading-tight', data.node.style?.bold ? 'font-bold' : 'font-medium')}>
+          {data.node.title || <em className="opacity-60">Untitled</em>}
+        </span>
+        {children}
+      </div>
       {(handles === 'both' || handles === 'out') && <Handle type="source" position={Position.Bottom} className={handleCls} isConnectable={!!data.editable} />}
       <IssueDot level={data.issueLevel} />
     </div>
@@ -99,19 +104,19 @@ function Box({
 const defaultBorder = (d: WayNodeData, cls: string) => (d.node.style?.border ? '' : cls);
 
 export const StartNode = memo(({ data, selected }: NodeProps<RFNode>) => (
-  <Box data={data} selected={selected} handles="out" defaultShape="pill" className={cn('h-[48px]', defaultBorder(data, 'border-emerald-400 dark:border-emerald-600'))} />
+  <Box data={data} selected={selected} handles="out" defaultShape="pill" className={defaultBorder(data, 'border-emerald-400 dark:border-emerald-600')} />
 ));
 
 export const EndNode = memo(({ data, selected }: NodeProps<RFNode>) => (
-  <Box data={data} selected={selected} handles="in" defaultShape="pill" className={cn('h-[48px]', defaultBorder(data, 'border-rose-400 dark:border-rose-600'))}>
-    {data.node.end?.outcome && data.node.end.outcome !== data.node.title && <span className="truncate text-[10px] opacity-70">{data.node.end.outcome}</span>}
+  <Box data={data} selected={selected} handles="in" defaultShape="pill" className={defaultBorder(data, 'border-rose-400 dark:border-rose-600')}>
+    {showOutcome(data.node) && <span className="mt-0.5 truncate text-[10px] leading-tight opacity-70">{data.node.end!.outcome}</span>}
   </Box>
 ));
 
-export const StepNode = memo(({ data, selected }: NodeProps<RFNode>) => <Box data={data} selected={selected} defaultShape="rounded" className="h-[60px]" />);
+export const StepNode = memo(({ data, selected }: NodeProps<RFNode>) => <Box data={data} selected={selected} defaultShape="rounded" />);
 
 export const InputNode = memo(({ data, selected }: NodeProps<RFNode>) => (
-  <Box data={data} selected={selected} defaultShape="rounded" className="h-[60px] pl-4">
+  <Box data={data} selected={selected} defaultShape="rounded">
     {/* Accent stripe drawn inside the box (not as a thicker left border) so the sockets stay centred. */}
     <span className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]" aria-hidden>
       <span className={cn('absolute inset-y-0 left-0 w-1', data.node.style?.border ? '' : 'bg-sky-400')} style={data.node.style?.border ? { backgroundColor: data.node.style.border } : undefined} />
@@ -120,7 +125,7 @@ export const InputNode = memo(({ data, selected }: NodeProps<RFNode>) => (
 ));
 
 export const SubflowNode = memo(({ data, selected }: NodeProps<RFNode>) => (
-  <Box data={data} selected={selected} defaultShape="rounded" className="h-[60px] border-x-4 border-double" />
+  <Box data={data} selected={selected} defaultShape="rounded" className="border-x-4 border-double" />
 ));
 
 export const DecisionNode = memo(({ data, selected }: NodeProps<RFNode>) => {
@@ -148,7 +153,10 @@ export const DecisionNode = memo(({ data, selected }: NodeProps<RFNode>) => {
   const Icon = nodeIcon(data.node);
   const iconColor = s?.text ? '' : data.node.decision?.mode === 'automatic' && !data.node.style?.icon ? 'text-amber-500' : 'text-slate-400';
   return (
-    <div className={cn('relative flex h-[100px] w-[200px] items-center justify-center text-sm', data.status === 'unvisited' && 'opacity-55')} style={s?.text ? { color: s.text } : undefined}>
+    <div
+      className={cn('relative flex w-[200px] items-center justify-center text-sm', data.status === 'unvisited' && 'opacity-55')}
+      style={{ height: nodeSize(data.node).h, ...(s?.text ? { color: s.text } : {}) }}
+    >
       <svg className="absolute inset-0 h-full w-full overflow-visible" viewBox="0 0 200 100" preserveAspectRatio="none" aria-hidden>
         <polygon
           points="100,1 199,50 100,99 1,50"
@@ -158,9 +166,9 @@ export const DecisionNode = memo(({ data, selected }: NodeProps<RFNode>) => {
         />
       </svg>
       <Handle type="target" position={Position.Top} className={handleCls} isConnectable={!!data.editable} />
-      <div className={cn('relative z-10 flex max-w-[120px] flex-col items-center text-center leading-tight', data.diff === 'removed' && 'line-through')}>
-        {Icon && <Icon className={cn('mb-0.5 h-3.5 w-3.5', iconColor)} aria-hidden />}
-        <span className={cn('line-clamp-2 text-xs', s?.bold ? 'font-bold' : 'font-medium')}>{data.node.title || <em className="opacity-60">Decision</em>}</span>
+      <div className={cn('relative z-10 flex w-[120px] flex-col items-center text-center leading-tight', data.diff === 'removed' && 'line-through')}>
+        {Icon && <Icon className={cn('mb-0.5 h-3.5 w-3.5 shrink-0', iconColor)} aria-hidden />}
+        <span className={cn('break-words text-xs', s?.bold ? 'font-bold' : 'font-medium')}>{data.node.title || <em className="opacity-60">Decision</em>}</span>
       </div>
       <Handle type="source" position={Position.Bottom} className={handleCls} isConnectable={!!data.editable} />
       <IssueDot level={data.issueLevel} />
@@ -173,15 +181,15 @@ export const NoteNode = memo(({ data, selected }: NodeProps<RFNode>) => {
   return (
     <div
       className={cn(
-        'relative h-[80px] w-[200px] overflow-hidden border border-amber-300 bg-amber-100 p-2 text-xs text-amber-900 shadow dark:border-amber-700 dark:bg-amber-900/60 dark:text-amber-100',
+        'relative w-[200px] overflow-hidden border border-amber-300 bg-amber-100 p-2 text-xs text-amber-900 shadow dark:border-amber-700 dark:bg-amber-900/60 dark:text-amber-100',
         shape === 'rounded' || shape === 'pill' ? 'rounded-lg' : 'rounded-sm',
         selected && 'ring-2 ring-accent',
         diffCls(data),
       )}
-      style={customStyle(data)}
+      style={{ height: nodeSize(data.node).h, ...customStyle(data) }}
     >
       <NodeIcon node={data.node} className="mb-1 h-3.5 w-3.5 !text-current opacity-70" />
-      <div className={cn('line-clamp-3 whitespace-pre-wrap', data.node.style?.bold && 'font-bold')} title={data.node.title}>
+      <div className={cn('whitespace-pre-wrap break-words', data.node.style?.bold && 'font-bold')}>
         {data.node.title}
       </div>
     </div>

@@ -1,6 +1,7 @@
 import type { ElkExtendedEdge, ElkNode, ElkPoint } from 'elkjs/lib/elk-api';
 import type { FlowGraph, FlowNode } from '@ways/schema';
-import { edgeLabel, NODE_SIZES } from './convert';
+import { COLLAPSED_GROUP, edgeLabel } from './convert';
+import { nodeSize } from './nodeSize';
 
 let elkPromise: Promise<{ layout: (g: ElkNode) => Promise<ElkNode> }> | null = null;
 const getElk = () => (elkPromise ??= import('elkjs/lib/elk.bundled.js').then((m) => new m.default()));
@@ -52,8 +53,8 @@ export interface LayoutResult {
 const labelSize = (text: string) => ({ width: Math.ceil(text.length * 6.6) + 14, height: 20 });
 
 export function leafSize(n: FlowNode) {
-  if (n.type === 'group') return n.group?.collapsed ? NODE_SIZES.groupCollapsed : EMPTY_GROUP;
-  return NODE_SIZES[n.type] ?? NODE_SIZES.step;
+  if (n.type === 'group') return n.group?.collapsed ? COLLAPSED_GROUP : EMPTY_GROUP;
+  return nodeSize(n);
 }
 
 /**
@@ -241,7 +242,10 @@ export const isAutoLayout = (graph: Pick<FlowGraph, 'layout'>) => graph.layout?.
 
 /** Changes only when something that affects the auto-layout changes (not titles or content). */
 export function layoutKey(graph: FlowGraph): string {
-  const n = graph.nodes.map((x) => `${x.id}:${x.type}:${x.parentId ?? ''}:${x.group?.collapsed ? 1 : 0}`).join('|');
+  // Leaf heights depend on titles, so a title edit that changes the line count re-runs the layout.
+  const n = graph.nodes
+    .map((x) => `${x.id}:${x.type}:${x.parentId ?? ''}:${x.group?.collapsed ? 1 : 0}:${x.type === 'group' ? '' : leafSize(x).h}`)
+    .join('|');
   const e = graph.edges.map((x) => `${x.id}:${x.source}>${x.target}:${edgeLabel(x) ?? ''}`).join('|');
   return `${n}#${e}`;
 }

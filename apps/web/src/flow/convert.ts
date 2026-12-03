@@ -23,20 +23,10 @@ export type RFNode = Node<WayNodeData>;
 export type RFEdgeData = { edge: FlowEdge; route?: EdgeRoute; emphasis?: 'taken' | 'dim' };
 export type RFEdge = Edge<RFEdgeData>;
 
-/** Fixed rendered node sizes; every node shares one width so chains line up. */
-export const NODE_WIDTH = 200;
-export const NODE_SIZES: Record<string, { w: number; h: number }> = {
-  start: { w: NODE_WIDTH, h: 48 },
-  end: { w: NODE_WIDTH, h: 48 },
-  step: { w: NODE_WIDTH, h: 60 },
-  input: { w: NODE_WIDTH, h: 60 },
-  subflow: { w: NODE_WIDTH, h: 60 },
-  decision: { w: NODE_WIDTH, h: 100 },
-  note: { w: NODE_WIDTH, h: 80 },
-  groupCollapsed: { w: 220, h: 44 },
-};
-export const DEFAULT_SIZES: Record<string, { w: number; h: number }> = { ...NODE_SIZES, group: { w: 320, h: 220 } };
-export const COLLAPSED_GROUP = NODE_SIZES.groupCollapsed;
+/** Every node shares one width so chains line up; heights grow with the title (see nodeSize). */
+export { NODE_WIDTH, nodeSize } from './nodeSize';
+export const COLLAPSED_GROUP = { w: 220, h: 44 };
+export const DEFAULT_SIZES: Record<string, { w: number; h: number }> = { group: { w: 320, h: 220 } };
 
 /** Orders nodes so that every parent precedes its children (React Flow requirement). */
 export function sortParentsFirst<T extends { id: string; parentId?: string }>(nodes: T[]): T[] {

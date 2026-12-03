@@ -73,6 +73,7 @@ Each Way has a **layout mode** (`graph.layout.mode`), switchable in the editor t
 
 - **Auto (default)**: the chart is arranged automatically everywhere (editor, runner, review, version browser) and recomputed whenever the structure changes (nodes, connections, labels, grouping, collapse). Rules:
   - all nodes share one width; every node connects from its top-centre (in) and bottom-centre (out);
+  - node titles are never truncated: a node grows vertically to fit its wrapped title (decision diamonds grow taller; End outcomes sit under the title), and the layout reflows when a title change alters a node's height;
   - a step's successor sits directly beneath it, centred;
   - a decision's options fan out evenly beneath it, left-to-right in the order they were created, with the decision centred above;
   - nodes follow flow order from Start (depth-first), so loop-back connections route around the side instead of reordering the chart;
