@@ -1,0 +1,244 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  roles        String[]
+  theme        String    @default("system")
+  createdAt    DateTime  @default(now())
+  disabledAt   DateTime?
+
+  sessions      Session[]
+  resetTokens   PasswordResetToken[]
+  groups        UserGroupMember[]
+  ownedWays     Way[]                @relation("WayOwner")
+  runs          Run[]
+  notifications Notification[]
+}
+
+model Session {
+  id        String   @id // sha256 of token
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  csrf      String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id // sha256 of token
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+}
+
+model UserGroup {
+  id      String            @id @default(cuid())
+  name    String            @unique
+  members UserGroupMember[]
+}
+
+model UserGroupMember {
+  groupId String
+  userId  String
+  group   UserGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, userId])
+}
+
+model Folder {
+  id                 String             @id @default(cuid())
+  parentId           String?
+  parent             Folder?            @relation("FolderTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children           Folder[]           @relation("FolderTree")
+  name               String
+  inheritPermissions Boolean            @default(true)
+  createdAt          DateTime           @default(now())
+  permissions        FolderPermission[]
+  ways               Way[]
+}
+
+model FolderPermission {
+  id            String @id @default(cuid())
+  folderId      String
+  folder        Folder @relation(fields: [folderId], references: [id], onDelete: Cascade)
+  principalType String // user | group | everyone
+  principalId   String @default("")
+  level         String // view | edit | manage
+
+  @@unique([folderId, principalType, principalId])
+}
+
+model Way {
+  id            String    @id @default(cuid())
+  folderId      String
+  folder        Folder    @relation(fields: [folderId], references: [id], onDelete: Restrict)
+  title         String
+  description   String    @default("")
+  ownerId       String
+  owner         User      @relation("WayOwner", fields: [ownerId], references: [id])
+  status        String    @default("active") // active | archived
+  latestVersion Int?
+  searchText    String    @default("")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  tags     WayTag[]
+  draft    Draft?
+  versions Version[]
+  reviews  Review[]
+  runs     Run[]
+  assets   Asset[]
+
+  @@index([folderId])
+}
+
+model Tag {
+  id   String   @id @default(cuid())
+  name String   @unique
+  ways WayTag[]
+}
+
+model WayTag {
+  wayId String
+  tagId String
+  way   Way    @relation(fields: [wayId], references: [id], onDelete: Cascade)
+  tag   Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([wayId, tagId])
+}
+
+model Draft {
+  wayId         String    @id
+  way           Way       @relation(fields: [wayId], references: [id], onDelete: Cascade)
+  graph         Json
+  state         String    @default("editing") // editing | in_review
+  lockedById    String?
+  lockExpiresAt DateTime?
+  updatedAt     DateTime  @default(now())
+  updatedById   String?
+}
+
+model Version {
+  id            String   @id @default(cuid())
+  wayId         String
+  way           Way      @relation(fields: [wayId], references: [id], onDelete: Cascade)
+  number        Int
+  title         String
+  graph         Json
+  publishedAt   DateTime @default(now())
+  publishedById String
+  submittedById String
+  runs          Run[]
+
+  @@unique([wayId, number])
+}
+
+model Review {
+  id                String    @id @default(cuid())
+  wayId             String
+  way               Way       @relation(fields: [wayId], references: [id], onDelete: Cascade)
+  baseVersionNumber Int?
+  snapshot          Json
+  title             String
+  submittedById     String
+  note              String    @default("")
+  status            String    @default("pending") // pending | approved | rejected | withdrawn
+  reviewerId        String?
+  comment           String?
+  createdAt         DateTime  @default(now())
+  decidedAt         DateTime?
+
+  @@index([status])
+  @@index([wayId])
+}
+
+model Asset {
+  id           String   @id @default(cuid())
+  wayId        String?
+  way          Way?     @relation(fields: [wayId], references: [id], onDelete: Cascade)
+  key          String   @unique
+  filename     String
+  mimeType     String
+  size         Int
+  uploadedById String
+  createdAt    DateTime @default(now())
+}
+
+model Run {
+  id          String     @id @default(cuid())
+  wayId       String
+  way         Way        @relation(fields: [wayId], references: [id], onDelete: Cascade)
+  versionId   String
+  version     Version    @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status      String     @default("in_progress") // in_progress | completed | abandoned
+  outcome     String?
+  state       Json
+  startedAt   DateTime   @default(now())
+  updatedAt   DateTime   @default(now())
+  completedAt DateTime?
+  events      RunEvent[]
+
+  @@index([userId, status])
+  @@index([wayId])
+}
+
+model RunEvent {
+  id     String   @id @default(cuid())
+  runId  String
+  run    Run      @relation(fields: [runId], references: [id], onDelete: Cascade)
+  type   String
+  nodeId String
+  edgeId String?
+  data   Json?
+  at     DateTime @default(now())
+
+  @@index([runId])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String
+  payload   Json
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt])
+}
+
+model Settings {
+  id               Int     @id @default(1)
+  appName          String  @default("Ways")
+  logoAssetId      String?
+  accentColor      String  @default("#4f46e5")
+  runRetentionDays Int?
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  action     String
+  entityType String
+  entityId   String
+  data       Json?
+  at         DateTime @default(now())
+
+  @@index([entityType, entityId])
+}

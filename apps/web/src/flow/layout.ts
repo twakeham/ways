@@ -1,0 +1,247 @@
+import type { ElkExtendedEdge, ElkNode, ElkPoint } from 'elkjs/lib/elk-api';
+import type { FlowGraph, FlowNode } from '@ways/schema';
+import { edgeLabel, NODE_SIZES } from './convert';
+
+let elkPromise: Promise<{ layout: (g: ElkNode) => Promise<ElkNode> }> | null = null;
+const getElk = () => (elkPromise ??= import('elkjs/lib/elk.bundled.js').then((m) => new m.default()));
+
+const ROOT_OPTIONS: Record<string, string> = {
+  'elk.algorithm': 'layered',
+  'elk.direction': 'DOWN',
+  'elk.hierarchyHandling': 'INCLUDE_CHILDREN',
+  'elk.edgeRouting': 'ORTHOGONAL',
+  // Nodes are supplied in flow order (see flowOrder); only true loop-backs are reversed.
+  'elk.layered.cycleBreaking.strategy': 'MODEL_ORDER',
+  // Straight vertical chains, parents centred over evenly spaced branches.
+  'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
+  'elk.layered.nodePlacement.bk.fixedAlignment': 'BALANCED',
+  // Keep decision options in the order the author created them (left to right).
+  'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+  'elk.spacing.nodeNode': '50',
+  'elk.layered.spacing.nodeNodeBetweenLayers': '50',
+  'elk.layered.spacing.edgeNodeBetweenLayers': '30',
+  'elk.spacing.edgeNode': '24',
+  'elk.spacing.edgeEdge': '20',
+  'elk.spacing.componentComponent': '60',
+  'elk.edgeLabels.placement': 'CENTER',
+  'elk.spacing.edgeLabel': '4',
+};
+
+const GROUP_PADDING = '[top=44,left=24,bottom=24,right=24]';
+const EMPTY_GROUP = { w: 240, h: 120 };
+/** Radius of the connection sockets (handles) drawn on node borders; see `handleCls` in nodes.tsx. */
+export const SOCKET_RADIUS = 5;
+
+export interface EdgeRoute {
+  /** Rendered endpoints; differ from the edge's own when an endpoint is hidden inside a collapsed group. */
+  source: string;
+  target: string;
+  points: { x: number; y: number }[];
+  label?: { x: number; y: number; w: number; h: number };
+  /** Both endpoints are hidden inside the same collapsed group. */
+  hidden?: boolean;
+}
+
+export interface LayoutResult {
+  /** Position relative to the parent group (React Flow convention); w/h for every laid-out node. */
+  nodes: Map<string, { x: number; y: number; w: number; h: number }>;
+  /** Absolute edge routes. */
+  edges: Map<string, EdgeRoute>;
+}
+
+const labelSize = (text: string) => ({ width: Math.ceil(text.length * 6.6) + 14, height: 20 });
+
+export function leafSize(n: FlowNode) {
+  if (n.type === 'group') return n.group?.collapsed ? NODE_SIZES.groupCollapsed : EMPTY_GROUP;
+  return NODE_SIZES[n.type] ?? NODE_SIZES.step;
+}
+
+/**
+ * Rank of each node in "flow order": a topological order from Start (reverse DFS post-order) in which
+ * a decision's options keep their authored left-to-right order. Edges to an earlier rank are loop-backs.
+ */
+export function flowOrder(graph: FlowGraph): Map<string, number> {
+  const out = new Map<string, string[]>();
+  for (const e of graph.edges) (out.get(e.source) ?? out.set(e.source, []).get(e.source)!).push(e.target);
+  const visited = new Set<string>();
+  const post: string[] = [];
+  const visit = (id: string) => {
+    visited.add(id);
+    // Visit later options first so that, after reversal, earlier options come first.
+    for (const t of [...(out.get(id) ?? [])].reverse()) if (!visited.has(t)) visit(t);
+    post.push(id);
+  };
+  const roots = [...graph.nodes.filter((n) => n.type === 'start'), ...graph.nodes.filter((n) => n.type !== 'start')];
+  // Each root's post-order is prepended so earlier roots (Start first) end up first after reversal.
+  const chunks: string[][] = [];
+  for (const n of roots) {
+    if (visited.has(n.id)) continue;
+    post.length = 0;
+    visit(n.id);
+    chunks.push([...post].reverse());
+  }
+  return new Map(chunks.flat().map((id, i) => [id, i]));
+}
+
+/**
+ * Lays out the graph top-down. Every node has one input port (top centre) and one output port
+ * (bottom centre) so chains line up vertically and branches fan out evenly beneath decisions.
+ * Groups are compound nodes; collapsed groups are leaves and edges to their contents attach to the group.
+ */
+export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const parentOf = (n: FlowNode) => (n.parentId && byId.get(n.parentId)?.type === 'group' ? n.parentId : undefined);
+  const children = new Map<string | undefined, FlowNode[]>();
+  for (const n of graph.nodes) {
+    const p = parentOf(n);
+    (children.get(p) ?? children.set(p, []).get(p)!).push(n);
+  }
+
+  // Order siblings by flow order; a group takes the earliest rank of its contents.
+  const rank = flowOrder(graph);
+  const groupRank = (n: FlowNode): number =>
+    n.type === 'group' ? Math.min(Infinity, ...(children.get(n.id) ?? []).map(groupRank)) : rank.get(n.id) ?? Infinity;
+  for (const list of children.values()) list.sort((a, b) => groupRank(a) - groupRank(b));
+
+  /** The node an id is drawn as: itself, or its outermost collapsed ancestor group. */
+  const visible = (id: string): string => {
+    let rep = id;
+    let cur = byId.get(id);
+    let guard = 0;
+    while (cur && guard++ < 50) {
+      const p = parentOf(cur);
+      if (!p) break;
+      if (byId.get(p)!.group?.collapsed) rep = p;
+      cur = byId.get(p);
+    }
+    return rep;
+  };
+
+  const elkById = new Map<string, ElkNode>();
+  const build = (n: FlowNode): ElkNode => {
+    const kids = children.get(n.id) ?? [];
+    if (n.type === 'group' && !n.group?.collapsed && kids.length) {
+      const g: ElkNode = { id: n.id, layoutOptions: { 'elk.padding': GROUP_PADDING }, children: kids.map(build), edges: [] };
+      elkById.set(n.id, g);
+      return g;
+    }
+    const { w, h } = leafSize(n);
+    return {
+      id: n.id,
+      width: w,
+      height: h,
+      layoutOptions: { 'elk.portConstraints': 'FIXED_POS' },
+      ports: [
+        { id: `${n.id}__in`, x: w / 2, y: 0, width: 0, height: 0, layoutOptions: { 'elk.port.side': 'NORTH' } },
+        { id: `${n.id}__out`, x: w / 2, y: h, width: 0, height: 0, layoutOptions: { 'elk.port.side': 'SOUTH' } },
+      ],
+    };
+  };
+  const root: ElkNode = { id: '__root', layoutOptions: ROOT_OPTIONS, children: (children.get(undefined) ?? []).map(build), edges: [] };
+
+  const ancestors = (id: string): string[] => {
+    const out: string[] = [];
+    let p = parentOf(byId.get(id)!);
+    while (p && out.length < 50) {
+      out.push(p);
+      p = parentOf(byId.get(p)!);
+    }
+    return out;
+  };
+
+  const routes = new Map<string, EdgeRoute>();
+  const orderedEdges = graph.edges
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => (rank.get(a.e.source) ?? Infinity) - (rank.get(b.e.source) ?? Infinity) || a.i - b.i)
+    .map((x) => x.e);
+  for (const e of orderedEdges) {
+    if (!byId.has(e.source) || !byId.has(e.target)) continue;
+    const source = visible(e.source);
+    const target = visible(e.target);
+    if (source === target && source !== e.source) {
+      routes.set(e.id, { source, target, points: [], hidden: true });
+      continue;
+    }
+    const text = edgeLabel(e);
+    const edge: ElkExtendedEdge = {
+      id: e.id,
+      sources: [`${source}__out`],
+      targets: [`${target}__in`],
+      ...(text ? { labels: [{ text, ...labelSize(text) }] } : {}),
+    };
+    // ELK reports coordinates relative to the edge's lowest common ancestor, so define it there.
+    const targetAncestors = new Set(ancestors(target));
+    const lca = ancestors(source).find((a) => targetAncestors.has(a));
+    (elkById.get(lca ?? '')?.edges ?? root.edges!).push(edge);
+    routes.set(e.id, { source, target, points: [] });
+  }
+
+  const result = await (await getElk()).layout(root);
+
+  const nodes = new Map<string, { x: number; y: number; w: number; h: number }>();
+  // Edge coordinates are relative to the container the edge is defined in.
+  const collect = (n: ElkNode, ox: number, oy: number) => {
+    for (const e of n.edges ?? []) {
+      const route = routes.get(e.id);
+      if (!route) continue;
+      const pts: ElkPoint[] = [];
+      for (const s of e.sections ?? []) {
+        if (!pts.length) pts.push(s.startPoint);
+        pts.push(...(s.bendPoints ?? []), s.endPoint);
+      }
+      route.points = pts.map((p) => ({ x: Math.round(p.x + ox), y: Math.round(p.y + oy) }));
+      // End the arrow at the outer edge of the target's socket rather than its centre (on the node border).
+      const last = route.points[route.points.length - 1];
+      const prev = route.points[route.points.length - 2];
+      if (last && prev && byId.get(route.target)?.type !== 'group' && prev.x === last.x && prev.y < last.y - SOCKET_RADIUS) last.y -= SOCKET_RADIUS;
+      const l = e.labels?.[0];
+      if (l) {
+        const label = { x: (l.x ?? 0) + ox, y: (l.y ?? 0) + oy, w: l.width ?? 0, h: l.height ?? 0 };
+        // ELK puts labels beside the line; centre them on the vertical segment they sit next to.
+        const cy = label.y + label.h / 2;
+        for (let i = 1; i < route.points.length; i++) {
+          const a = route.points[i - 1];
+          const b = route.points[i];
+          if (a.x === b.x && cy >= Math.min(a.y, b.y) && cy <= Math.max(a.y, b.y)) {
+            label.x = a.x - label.w / 2;
+            break;
+          }
+        }
+        route.label = label;
+      }
+    }
+    for (const c of n.children ?? []) {
+      nodes.set(c.id, { x: Math.round(c.x ?? 0), y: Math.round(c.y ?? 0), w: Math.round(c.width ?? 0), h: Math.round(c.height ?? 0) });
+      collect(c, ox + (c.x ?? 0), oy + (c.y ?? 0));
+    }
+  };
+  collect(result, 0, 0);
+  return { nodes, edges: routes };
+}
+
+/** Applies a layout's positions (and group sizes) to the graph, e.g. when switching to manual layout. */
+export function applyLayout(graph: FlowGraph, layout: LayoutResult): FlowGraph {
+  return {
+    ...graph,
+    nodes: graph.nodes.map((n) => {
+      const p = layout.nodes.get(n.id);
+      if (!p) return n;
+      const out: FlowNode = { ...n, position: { x: p.x, y: p.y } };
+      if (n.type === 'group' && !n.group?.collapsed) out.size = { w: p.w, h: p.h };
+      return out;
+    }),
+  };
+}
+
+export async function autoLayout(graph: FlowGraph): Promise<FlowGraph> {
+  return applyLayout(graph, await computeLayout(graph));
+}
+
+export const isAutoLayout = (graph: Pick<FlowGraph, 'layout'>) => graph.layout?.mode !== 'manual';
+
+/** Changes only when something that affects the auto-layout changes (not titles or content). */
+export function layoutKey(graph: FlowGraph): string {
+  const n = graph.nodes.map((x) => `${x.id}:${x.type}:${x.parentId ?? ''}:${x.group?.collapsed ? 1 : 0}`).join('|');
+  const e = graph.edges.map((x) => `${x.id}:${x.source}>${x.target}:${edgeLabel(x) ?? ''}`).join('|');
+  return `${n}#${e}`;
+}

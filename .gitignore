@@ -1,0 +1,7 @@
+node_modules
+dist
+.data
+.env
+*.log
+apps/web/dist
+apps/api/dist

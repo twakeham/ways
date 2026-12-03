@@ -1,0 +1,103 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --accent: 79 70 229;
+  --accent-fg: 255 255 255;
+  color-scheme: light;
+}
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+}
+
+/* React Flow theme tweaks */
+.react-flow {
+  --xy-edge-stroke-width-default: 2.25;
+  --xy-edge-stroke-default: #94a3b8;
+  --xy-edge-stroke-selected-default: rgb(var(--accent));
+  --xy-connectionline-stroke-width-default: 2.25;
+}
+.dark .react-flow {
+  --xy-edge-stroke-default: #64748b;
+}
+.react-flow__edge-path {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Arrowheads are drawn by RoutedEdge and follow the line colour. */
+.react-flow__edge-arrow {
+  fill: var(--xy-edge-stroke, var(--xy-edge-stroke-default));
+}
+.react-flow__edge.selected .react-flow__edge-arrow {
+  fill: var(--xy-edge-stroke-selected, var(--xy-edge-stroke-selected-default));
+}
+.edge-taken .react-flow__edge-arrow {
+  fill: rgb(var(--accent)) !important;
+}
+/* Edge SVGs get their own z-index layers (raised for selected/taken edges and edges into groups);
+   keep labels above every connector. */
+.react-flow__edgelabel-renderer {
+  z-index: 2000;
+}
+.react-flow__node-input,
+.react-flow__node-output,
+.react-flow__node-default,
+.react-flow__node-group {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+  width: auto;
+  color: inherit !important;
+  text-align: left;
+}
+.react-flow__node-group {
+  width: unset;
+}
+.react-flow__attribution {
+  display: none;
+}
+.dark .react-flow__controls button {
+  @apply border-slate-700 bg-slate-800 fill-slate-200 text-slate-200;
+}
+.dark .react-flow__minimap {
+  @apply bg-slate-900;
+}
+.react-flow__edge-textbg {
+  @apply fill-white dark:fill-slate-900;
+}
+.react-flow__edge-text {
+  @apply fill-slate-700 text-[11px] font-medium dark:fill-slate-200;
+}
+.react-flow__node-group {
+  @apply rounded-xl;
+}
+.edge-taken .react-flow__edge-path {
+  stroke-width: 4 !important;
+  @apply !stroke-accent;
+}
+.edge-dim {
+  opacity: 0.35;
+}
+
+/* TipTap editor */
+.ProseMirror {
+  @apply min-h-[160px] outline-none;
+}
+.ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  @apply pointer-events-none float-left h-0 text-slate-400;
+}
+.ProseMirror-selectednode > .node-card {
+  @apply ring-2 ring-accent;
+}

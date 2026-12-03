@@ -1,0 +1,429 @@
+import type { FastifyInstance } from 'fastify';
+import { Prisma } from '@prisma/client';
+import { z } from 'zod';
+import { emptyGraph, flowGraphSchema, type FlowGraph } from '@ways/schema';
+import { exportMermaid, graphAssetIds, graphToText, importMermaid, validateGraph } from '@ways/engine';
+import { prisma } from '../db';
+import { type AuthUser, isAdmin, requireAuthor, requireUser } from '../lib/auth';
+import { conflict, forbidden, notFound } from '../lib/errors';
+import { audit, notify } from '../lib/events';
+import { atLeast, canViewWay, folderLevels, loadWay, requireFolder } from '../lib/permissions';
+import { storage } from '../lib/storage';
+import { parse } from '../lib/validate';
+
+export const LOCK_MS = 2 * 60_000;
+
+const lockActive = (d: { lockedById: string | null; lockExpiresAt: Date | null }) => !!d.lockedById && !!d.lockExpiresAt && d.lockExpiresAt > new Date();
+
+async function setTags(wayId: string, tags: string[]) {
+  const names = [...new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))].slice(0, 30);
+  await prisma.wayTag.deleteMany({ where: { wayId } });
+  for (const name of names) {
+    const tag = await prisma.tag.upsert({ where: { name }, create: { name }, update: {} });
+    await prisma.wayTag.create({ data: { wayId, tagId: tag.id } });
+  }
+}
+
+/** Rebuilds the full-text search document from metadata and the latest published version. */
+export async function refreshSearchText(wayId: string) {
+  const way = await prisma.way.findUniqueOrThrow({ where: { id: wayId }, include: { tags: { include: { tag: true } } } });
+  const version = way.latestVersion ? await prisma.version.findUnique({ where: { wayId_number: { wayId, number: way.latestVersion } } }) : null;
+  const text = [way.description, way.tags.map((t) => t.tag.name).join(' '), version ? graphToText(version.graph as unknown as FlowGraph) : ''].join('\n');
+  await prisma.way.update({ where: { id: wayId }, data: { searchText: text } });
+}
+
+async function listWays(user: AuthUser, q: { folderId?: string; tag?: string; q?: string; includeArchived?: boolean }) {
+  const levels = await folderLevels(user);
+  let ids: string[] | undefined;
+  const snippets = new Map<string, string>();
+  if (q.q?.trim()) {
+    const term = q.q.trim();
+    const rows = await prisma.$queryRaw<{ id: string; rank: number; snippet: string }[]>`
+      SELECT id,
+        ts_rank(to_tsvector('english', title || ' ' || "searchText"), websearch_to_tsquery('english', ${term})) AS rank,
+        ts_headline('english', "searchText", websearch_to_tsquery('english', ${term}), 'MaxWords=20, MinWords=8, StartSel=<<, StopSel=>>') AS snippet
+      FROM "Way"
+      WHERE to_tsvector('english', title || ' ' || "searchText") @@ websearch_to_tsquery('english', ${term})
+         OR title ILIKE ${'%' + term.replace(/[%_\\]/g, (c) => '\\' + c) + '%'}
+      ORDER BY rank DESC
+      LIMIT 200`;
+    ids = rows.map((r) => r.id);
+    rows.forEach((r) => snippets.set(r.id, r.snippet));
+  }
+  const ways = await prisma.way.findMany({
+    where: {
+      id: ids ? { in: ids } : undefined,
+      folderId: q.folderId || undefined,
+      status: q.includeArchived ? undefined : 'active',
+      tags: q.tag ? { some: { tag: { name: q.tag.toLowerCase() } } } : undefined,
+    },
+    include: {
+      tags: { include: { tag: true } },
+      owner: { select: { name: true } },
+      draft: { select: { state: true, lockedById: true, lockExpiresAt: true, updatedAt: true } },
+    },
+    orderBy: { title: 'asc' },
+  });
+  const out = ways
+    .filter((w) => canViewWay(levels.get(w.folderId) ?? null, w))
+    .map((w) => {
+      const level = levels.get(w.folderId)!;
+      const canEdit = atLeast(level, 'edit');
+      return {
+        id: w.id,
+        title: w.title,
+        description: w.description,
+        folderId: w.folderId,
+        status: w.status,
+        latestVersion: w.latestVersion,
+        tags: w.tags.map((t) => t.tag.name),
+        ownerName: w.owner.name,
+        updatedAt: w.updatedAt,
+        canEdit,
+        draftState: canEdit ? w.draft?.state : undefined,
+        snippet: snippets.get(w.id),
+      };
+    });
+  if (ids) out.sort((a, b) => ids!.indexOf(a.id) - ids!.indexOf(b.id));
+  return out;
+}
+
+export async function wayRoutes(app: FastifyInstance) {
+  app.get('/ways', async (req) => {
+    const user = requireUser(req);
+    const q = req.query as { folderId?: string; tag?: string; q?: string; includeArchived?: string };
+    return listWays(user, { ...q, includeArchived: q.includeArchived === '1' });
+  });
+
+  app.get('/search', async (req) => {
+    const user = requireUser(req);
+    const { q } = req.query as { q?: string };
+    if (!q?.trim()) return [];
+    return listWays(user, { q });
+  });
+
+  app.get('/tags', async (req) => {
+    requireUser(req);
+    return (await prisma.tag.findMany({ orderBy: { name: 'asc' }, where: { ways: { some: {} } } })).map((t) => t.name);
+  });
+
+  app.post('/ways', async (req) => {
+    const user = requireAuthor(req);
+    const body = parse(
+      z.object({ folderId: z.string(), title: z.string().trim().min(1).max(200), description: z.string().max(2000).default(''), tags: z.array(z.string()).default([]) }),
+      req.body,
+    );
+    await requireFolder(user, body.folderId, 'edit');
+    const way = await prisma.way.create({
+      data: {
+        folderId: body.folderId,
+        title: body.title,
+        description: body.description,
+        ownerId: user.id,
+        draft: { create: { graph: emptyGraph() as unknown as Prisma.InputJsonValue, updatedById: user.id } },
+      },
+    });
+    await setTags(way.id, body.tags);
+    await refreshSearchText(way.id);
+    await audit(user.id, 'way.created', 'way', way.id, { title: way.title });
+    return { id: way.id };
+  });
+
+  app.get('/ways/:id', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    const { way, level } = await loadWay(user, id);
+    const canEdit = atLeast(level, 'edit');
+    const [tags, owner, versions, draft, pendingReview, lastReview] = await Promise.all([
+      prisma.wayTag.findMany({ where: { wayId: id }, include: { tag: true } }),
+      prisma.user.findUnique({ where: { id: way.ownerId }, select: { name: true } }),
+      prisma.version.findMany({ where: { wayId: id }, orderBy: { number: 'desc' }, select: { number: true, title: true, publishedAt: true, publishedById: true, submittedById: true } }),
+      canEdit ? prisma.draft.findUnique({ where: { wayId: id } }) : null,
+      prisma.review.findFirst({ where: { wayId: id, status: 'pending' }, select: { id: true, submittedById: true, createdAt: true } }),
+      canEdit ? prisma.review.findFirst({ where: { wayId: id, status: { in: ['approved', 'rejected'] } }, orderBy: { decidedAt: 'desc' } }) : null,
+    ]);
+    const userIds = [...new Set([...versions.flatMap((v) => [v.publishedById, v.submittedById]), draft?.lockedById, lastReview?.reviewerId].filter(Boolean) as string[])];
+    const names = new Map((await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
+    return {
+      id: way.id,
+      title: way.title,
+      description: way.description,
+      folderId: way.folderId,
+      status: way.status,
+      latestVersion: way.latestVersion,
+      ownerId: way.ownerId,
+      ownerName: owner?.name,
+      tags: tags.map((t) => t.tag.name),
+      level,
+      canEdit,
+      versions: versions.map((v) => ({ ...v, publishedByName: names.get(v.publishedById), submittedByName: names.get(v.submittedById) })),
+      draft: draft
+        ? {
+            state: draft.state,
+            updatedAt: draft.updatedAt,
+            lock: lockActive(draft) ? { userId: draft.lockedById, userName: names.get(draft.lockedById!), expiresAt: draft.lockExpiresAt } : null,
+          }
+        : undefined,
+      pendingReview,
+      lastDecision: lastReview
+        ? { status: lastReview.status, comment: lastReview.comment, reviewerName: names.get(lastReview.reviewerId ?? ''), decidedAt: lastReview.decidedAt, reviewId: lastReview.id }
+        : null,
+    };
+  });
+
+  app.patch('/ways/:id', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const body = parse(
+      z.object({
+        title: z.string().trim().min(1).max(200).optional(),
+        description: z.string().max(2000).optional(),
+        tags: z.array(z.string()).optional(),
+        folderId: z.string().optional(),
+      }),
+      req.body,
+    );
+    if (body.folderId) await requireFolder(user, body.folderId, 'edit');
+    await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId } });
+    if (body.tags) await setTags(id, body.tags);
+    await refreshSearchText(id);
+    await audit(user.id, 'way.updated', 'way', id, body);
+    return { ok: true };
+  });
+
+  app.post('/ways/:id/archive', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const { archived } = parse(z.object({ archived: z.boolean() }), req.body);
+    await prisma.way.update({ where: { id }, data: { status: archived ? 'archived' : 'active' } });
+    await audit(user.id, archived ? 'way.archived' : 'way.unarchived', 'way', id);
+    return { ok: true };
+  });
+
+  // ---------- Draft ----------
+
+  app.get('/ways/:id/draft', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const draft = await prisma.draft.findUniqueOrThrow({ where: { wayId: id } });
+    return { graph: draft.graph, state: draft.state, updatedAt: draft.updatedAt };
+  });
+
+  async function requireLock(user: AuthUser, wayId: string) {
+    const draft = await prisma.draft.findUniqueOrThrow({ where: { wayId } });
+    if (draft.state !== 'editing') throw conflict('This draft is in review and cannot be edited');
+    if (!lockActive(draft) || draft.lockedById !== user.id) throw conflict('You no longer hold the edit lock. Reopen the editor to continue.', { code: 'lock_lost' });
+    return draft;
+  }
+
+  app.put('/ways/:id/draft', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const body = parse(z.object({ graph: flowGraphSchema }), req.body);
+    await requireLock(user, id);
+    const updatedAt = new Date();
+    await prisma.draft.update({
+      where: { wayId: id },
+      data: { graph: body.graph as unknown as Prisma.InputJsonValue, updatedAt, updatedById: user.id, lockExpiresAt: new Date(Date.now() + LOCK_MS) },
+    });
+    return { updatedAt };
+  });
+
+  app.post('/ways/:id/draft/validate', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const draft = await prisma.draft.findUniqueOrThrow({ where: { wayId: id } });
+    return validateGraph(draft.graph as unknown as FlowGraph);
+  });
+
+  app.post('/ways/:id/draft/lock', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const now = new Date();
+    // Atomic acquire: only if free, expired, or already ours.
+    const updated = await prisma.draft.updateMany({
+      where: { wayId: id, state: 'editing', OR: [{ lockedById: null }, { lockExpiresAt: { lt: now } }, { lockedById: user.id }] },
+      data: { lockedById: user.id, lockExpiresAt: new Date(now.getTime() + LOCK_MS) },
+    });
+    if (updated.count === 0) {
+      const draft = await prisma.draft.findUniqueOrThrow({ where: { wayId: id } });
+      if (draft.state !== 'editing') throw conflict('This draft is in review and cannot be edited', { code: 'in_review' });
+      const holder = await prisma.user.findUnique({ where: { id: draft.lockedById! }, select: { name: true } });
+      throw conflict(`Being edited by ${holder?.name ?? 'another user'}`, { code: 'locked', userId: draft.lockedById, userName: holder?.name });
+    }
+    return { ok: true, expiresAt: new Date(now.getTime() + LOCK_MS) };
+  });
+
+  app.post('/ways/:id/draft/heartbeat', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    await requireLock(user, id);
+    await prisma.draft.update({ where: { wayId: id }, data: { lockExpiresAt: new Date(Date.now() + LOCK_MS) } });
+    return { ok: true };
+  });
+
+  app.delete('/ways/:id/draft/lock', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    const { way } = await loadWay(user, id, 'edit');
+    const force = (req.query as { force?: string }).force === '1';
+    const draft = await prisma.draft.findUniqueOrThrow({ where: { wayId: id } });
+    if (draft.lockedById && draft.lockedById !== user.id) {
+      if (!force) return { ok: true };
+      if (!isAdmin(user)) throw forbidden('Only admins can break another user’s lock');
+      await notify([draft.lockedById], 'lock_broken', { wayId: id, wayTitle: way.title, byName: user.name });
+      await audit(user.id, 'draft.lock_broken', 'way', id, { holder: draft.lockedById });
+    }
+    await prisma.draft.update({ where: { wayId: id }, data: { lockedById: null, lockExpiresAt: null } });
+    return { ok: true };
+  });
+
+  app.post('/ways/:id/draft/restore/:number', async (req) => {
+    const user = requireUser(req);
+    const { id, number } = req.params as { id: string; number: string };
+    await loadWay(user, id, 'edit');
+    await requireLock(user, id);
+    const v = await prisma.version.findUnique({ where: { wayId_number: { wayId: id, number: Number(number) } } });
+    if (!v) throw notFound('Version not found');
+    await prisma.draft.update({ where: { wayId: id }, data: { graph: v.graph as Prisma.InputJsonValue, updatedAt: new Date(), updatedById: user.id } });
+    await audit(user.id, 'draft.restored', 'way', id, { version: v.number });
+    return { graph: v.graph };
+  });
+
+  // ---------- Versions ----------
+
+  app.get('/ways/:id/versions/:number', async (req) => {
+    const user = requireUser(req);
+    const { id, number } = req.params as { id: string; number: string };
+    await loadWay(user, id);
+    const v = await prisma.version.findUnique({ where: { wayId_number: { wayId: id, number: Number(number) } } });
+    if (!v) throw notFound('Version not found');
+    return { number: v.number, title: v.title, graph: v.graph, publishedAt: v.publishedAt };
+  });
+
+  // ---------- Import / export ----------
+
+  async function graphFor(user: AuthUser, wayId: string, source: string | undefined): Promise<{ graph: FlowGraph; title: string }> {
+    const { way, level } = await loadWay(user, wayId);
+    if (!source || source === 'draft') {
+      if (!atLeast(level, 'edit')) throw forbidden();
+      const d = await prisma.draft.findUniqueOrThrow({ where: { wayId } });
+      return { graph: d.graph as unknown as FlowGraph, title: way.title };
+    }
+    const n = source === 'latest' ? way.latestVersion : Number(source);
+    const v = n ? await prisma.version.findUnique({ where: { wayId_number: { wayId, number: n } } }) : null;
+    if (!v) throw notFound('Version not found');
+    return { graph: v.graph as unknown as FlowGraph, title: v.title };
+  }
+
+  const safeFilename = (s: string) => s.replace(/[^A-Za-z0-9 _-]+/g, '').trim().replace(/\s+/g, '-') || 'way';
+
+  app.get('/ways/:id/export/mermaid', async (req, reply) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    const { graph, title } = await graphFor(user, id, (req.query as { source?: string }).source);
+    reply.header('content-type', 'text/plain; charset=utf-8');
+    reply.header('content-disposition', `attachment; filename="${safeFilename(title)}.mmd"`);
+    return exportMermaid(graph);
+  });
+
+  app.post('/ways/:id/draft/import/mermaid', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const { text } = parse(z.object({ text: z.string().min(1).max(500_000) }), req.body);
+    return importMermaid(text);
+  });
+
+  app.get('/ways/:id/export/bundle', async (req, reply) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    const { graph, title } = await graphFor(user, id, (req.query as { source?: string }).source);
+    const way = await prisma.way.findUniqueOrThrow({ where: { id }, include: { tags: { include: { tag: true } } } });
+    const assets = await prisma.asset.findMany({ where: { id: { in: graphAssetIds(graph) }, wayId: id } });
+    const assetData = [];
+    for (const a of assets) {
+      const stream = await storage.get(a.key);
+      const buf = Buffer.concat(await stream.toArray());
+      assetData.push({ id: a.id, filename: a.filename, mimeType: a.mimeType, data: buf.toString('base64') });
+    }
+    reply.header('content-disposition', `attachment; filename="${safeFilename(title)}.ways.json"`);
+    return { format: 'ways-bundle', formatVersion: 1, way: { title, description: way.description, tags: way.tags.map((t) => t.tag.name) }, graph, assets: assetData };
+  });
+
+  app.post('/ways/import/bundle', { bodyLimit: 500 * 1024 * 1024 }, async (req) => {
+    const user = requireAuthor(req);
+    const body = parse(
+      z.object({
+        folderId: z.string(),
+        bundle: z.object({
+          format: z.literal('ways-bundle'),
+          formatVersion: z.literal(1),
+          way: z.object({ title: z.string().min(1), description: z.string().default(''), tags: z.array(z.string()).default([]) }),
+          graph: flowGraphSchema,
+          assets: z.array(z.object({ id: z.string(), filename: z.string(), mimeType: z.string(), data: z.string() })).default([]),
+        }),
+      }),
+      req.body,
+    );
+    await requireFolder(user, body.folderId, 'edit');
+    const way = await prisma.way.create({
+      data: { folderId: body.folderId, title: body.bundle.way.title, description: body.bundle.way.description, ownerId: user.id },
+    });
+    const idMap = new Map<string, string>();
+    for (const a of body.bundle.assets) {
+      const buf = Buffer.from(a.data, 'base64');
+      const asset = await prisma.asset.create({
+        data: { wayId: way.id, key: `${way.id}/${crypto.randomUUID()}`, filename: a.filename, mimeType: a.mimeType, size: buf.length, uploadedById: user.id },
+      });
+      await storage.put(asset.key, buf, a.mimeType);
+      idMap.set(a.id, asset.id);
+    }
+    // Remap asset references inside node content.
+    const json = JSON.stringify(body.bundle.graph).replace(/"assetId":"([^"]+)"/g, (m, old) => (idMap.has(old) ? `"assetId":"${idMap.get(old)}"` : m));
+    await prisma.draft.create({ data: { wayId: way.id, graph: JSON.parse(json), updatedById: user.id } });
+    await setTags(way.id, body.bundle.way.tags);
+    await refreshSearchText(way.id);
+    await audit(user.id, 'way.imported', 'way', way.id);
+    return { id: way.id };
+  });
+
+  // ---------- Run history (authors) ----------
+
+  app.get('/ways/:id/runs', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const q = req.query as { status?: string; userId?: string; version?: string; outcome?: string };
+    const runs = await prisma.run.findMany({
+      where: {
+        wayId: id,
+        status: q.status || undefined,
+        userId: q.userId || undefined,
+        outcome: q.outcome || undefined,
+        version: q.version ? { number: Number(q.version) } : undefined,
+      },
+      include: { user: { select: { name: true, email: true } }, version: { select: { number: true } } },
+      orderBy: { updatedAt: 'desc' },
+      take: 500,
+    });
+    return runs.map((r) => ({
+      id: r.id,
+      userName: r.user.name,
+      userEmail: r.user.email,
+      version: r.version.number,
+      status: r.status,
+      outcome: r.outcome,
+      startedAt: r.startedAt,
+      updatedAt: r.updatedAt,
+      completedAt: r.completedAt,
+    }));
+  });
+}

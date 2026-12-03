@@ -1,0 +1,382 @@
+# Ways — Product & Technical Specification
+
+> Version 0.1 (draft) · 2026-12-01
+
+## 1. Overview
+
+**Ways** is a web application for building and following guided process flows.
+
+- **Authors** design a flow visually as a flowchart (decisions, subgraphs, labelled edges) and attach rich content to each step.
+- **Followers** run a flow: the flowchart is shown on the **left**, and the current step's content (text, screenshots, callouts, inputs, checklists, decision buttons) is shown on the **right**. Followers progress step-by-step and the chart highlights where they are.
+
+Typical uses: onboarding, IT troubleshooting, SOPs, compliance procedures.
+
+## 2. Users & Roles
+
+| Role | Capabilities |
+|---|---|
+| **Follower** | Browse/search published Ways they can access; start, pause, resume, and export runs. |
+| **Author** | Everything a Follower can do + create/edit drafts, submit for review, view run history/analytics for Ways they own. |
+| **Approver** | Review submitted drafts, approve (publish) or reject with comments. Cannot approve own submissions. |
+| **Admin** | All of the above + user management, folder permissions, system settings. Admins are implicitly Approvers. |
+
+A user may hold multiple roles. Folder-level permissions further restrict visibility (§7).
+
+## 3. Deployment & Auth
+
+- Self-hosted, **single-tenant**, **no containers**. Runs as a single Node.js process (API also serves the built SPA) against PostgreSQL.
+  - **Development**: `embedded-postgres` (npm-managed Postgres binaries, data in `./.data/pg`) — no installs required beyond Node.
+  - **Production**: native PostgreSQL 16 install or managed Postgres via `DATABASE_URL`; run under a process manager (Windows Service via NSSM, systemd, or PM2).
+  - **File storage**: pluggable driver — `local` (default, `./.data/assets`) or `s3` (any S3-compatible service) via env config.
+- Phase 1: **email + password** (argon2id hashing), session cookies (HttpOnly, SameSite=Lax), password reset by email token.
+- Phase 3: **OIDC SSO** (Entra ID, Google, generic OIDC), with role mapping from claims.
+- First-run setup wizard creates the initial Admin.
+
+## 4. Core Concepts
+
+| Concept | Description |
+|---|---|
+| **Way** | A process flow. Has metadata (title, description, folder, tags, owner) and versions. |
+| **Draft** | The single editable working copy of a Way. |
+| **Version** | Immutable published snapshot (`v1`, `v2`, …) of the flow graph + content. |
+| **Node** | A flowchart element (§5.1). |
+| **Edge** | A directed connection between nodes with optional label & condition. |
+| **Run** | One follower's traversal of a specific Version, persisted and resumable. |
+| **Variable** | A named value captured from an input field, usable in rules and templates. |
+
+## 5. Flow Model
+
+### 5.1 Node types
+
+| Type | Purpose | Notes |
+|---|---|---|
+| **Start** | Entry point | Exactly one per Way. Has content (intro). |
+| **End** | Terminal | One or more. Has an **outcome label** (e.g. "Resolved", "Escalated") and optional content. |
+| **Step** | Content-only step | Exactly one outgoing edge (unlabelled → "Next" button). |
+| **Decision** | Branch point | Mode **manual** (follower clicks an option; options = outgoing edge labels) or **automatic** (first edge whose condition evaluates true; a **default** edge is required). |
+| **Input** | Form-focused step | Defines input fields; values become variables. One outgoing edge. |
+| **Sub-flow** *(Phase 2)* | Calls another Way | References a Way (pinned version or "latest published at run start"). Follower enters, completes, returns. Optional input/output variable mapping. |
+| **Group** | Visual container (subgraph) | Holds other nodes; collapsible; has a title and colour. Not visited by followers. Groups may nest. |
+| **Note** | Annotation | Canvas-only sticky note; never visited. |
+
+Any visitable node (Start, End, Step, Decision, Input) may contain **content blocks** (§6), so a Decision can explain the choice before showing the buttons.
+
+### 5.2 Edges
+
+- `source`, `target`, optional `label`, optional `condition` (automatic decisions), optional `isDefault`.
+- Rendered with label on the edge in the chart; label is used as the decision button text.
+- Edge styling: in auto layout, connectors follow the layout engine's orthogonal routes (rounded corners) with labels centred on the line; in manual layout, smooth-step routing. Taken path rendered bold in the runner.
+
+### 5.6 Layout
+
+Each Way has a **layout mode** (`graph.layout.mode`), switchable in the editor toolbar:
+
+- **Auto (default)**: the chart is arranged automatically everywhere (editor, runner, review, version browser) and recomputed whenever the structure changes (nodes, connections, labels, grouping, collapse). Rules:
+  - all nodes share one width; every node connects from its top-centre (in) and bottom-centre (out);
+  - a step's successor sits directly beneath it, centred;
+  - a decision's options fan out evenly beneath it, left-to-right in the order they were created, with the decision centred above;
+  - nodes follow flow order from Start (depth-first), so loop-back connections route around the side instead of reordering the chart;
+  - groups wrap their contents; collapsed groups become a single node and connections attach to it.
+  Authors can still drag a node onto/off a group to change grouping; other drags snap back.
+- **Manual**: node positions are stored and dragged freely; **Tidy up** applies the auto rules once.
+
+### 5.3 Variables, rules & templating
+
+- Each input field has a `key` (identifier, unique within a Way) and a type: `text`, `textarea`, `number`, `select`, `multiselect`, `boolean`, `date`, `email`.
+- Field options: label, help text, required, default, validation (min/max, regex, options list).
+- **Conditions** use a safe expression language (no `eval`), e.g.:
+  - `os == "Windows" && version >= 11`
+  - `cost > 1000 || urgent`
+  - `"vpn" in issues`
+  Operators: `== != < <= > >= && || ! in` (also `and`/`or`/`not`), parentheses, array literals (`os in ["Mac", "Linux"]`), string/number/boolean literals. Implemented as a small hand-written parser/evaluator in `packages/engine` (no `eval`).
+- **Templating**: `{{key}}` in rich text and callouts is replaced with the variable's value (HTML-escaped). Unknown keys render as an empty placeholder and are flagged by the validator.
+- Built-in variables: `{{user.name}}`, `{{user.email}}`, `{{run.startedAt}}`.
+
+### 5.4 Checklists
+
+- A content block of checklist items, each `required` or optional.
+- If any required item is unticked, the step's Next/decision buttons are disabled.
+- Ticked state is stored in the run.
+
+### 5.5 Validation (on save, and blocking on submit)
+
+- Exactly one Start; at least one End; all visitable nodes reachable from Start; every non-End visitable node has ≥1 outgoing edge.
+- Step/Input: exactly one outgoing edge. Manual Decision: ≥2 outgoing edges, all labelled, labels unique. Automatic Decision: exactly one default edge; all other edges have parseable conditions.
+- Conditions reference only defined variable keys (warning if a variable may be unset on some path).
+- Input keys unique; sub-flow references exist and are published; no sub-flow recursion cycles.
+- Errors block submission; warnings are shown but allowed.
+
+## 6. Step Content
+
+Content is stored as a TipTap/ProseMirror JSON document with custom node extensions:
+
+| Block | Phase | Details |
+|---|---|---|
+| Rich text | 1 | Headings, bold/italic, lists, links, inline code, code blocks (syntax highlighted), tables. |
+| Images / screenshots | 1 | Upload, drag-drop, **paste from clipboard**; caption, alt text; click to zoom (lightbox). |
+| Image annotation | 2 | In-app editor: arrows, rectangles, numbered markers, text, **blur/redact**. Stores original + annotated render + annotation JSON (re-editable). |
+| Callouts | 1 | `info`, `tip`, `warning`, `danger` styles. |
+| Embedded video / links | 1 | YouTube/Vimeo/MP4 embeds via allowlist; link cards. |
+| File attachments | 1 | Any file up to configurable limit (default 50 MB); download link with icon & size. |
+| Checklists | 1 | §5.4. |
+| Input fields | 1 | §5.3; may appear in any visitable node, not only Input nodes. |
+| Decision buttons | 1 | Auto-rendered from outgoing edge labels for manual decisions (not authored as a block). |
+
+Assets are stored via the storage driver (local disk by default, optional S3) and served through the API with permission checks (`GET /assets/:id` streams the file after authorisation).
+
+## 7. Organisation, Search & Access
+
+- **Folders** (nested) and **tags**.
+- **Per-folder permissions**: grants to users, groups, or everyone with level `view` / `edit` / `manage`. Grants are additive from a folder up through its ancestors; a folder can **break inheritance**, in which case only its own grants (and those of descendants) apply. If the chain reaches the top without a break, the default applies: everyone can view, authors can edit. `edit`/`manage` only take effect for users with the Author role. Admins can manage everything.
+- Approvers can open unpublished Ways in folders they can view (needed to review them).
+- Followers see only **published** Ways in folders they can view.
+- **Full-text search** (PostgreSQL `tsvector`) over title, description, tags, and published step content; results filtered by permission.
+- **Deep links**: `/w/{wayId}` (start or resume), `/w/{wayId}/v/{version}`, `/w/{wayId}/step/{nodeId}` (preview a specific step).
+
+## 8. Authoring Experience
+
+### 8.1 Editor layout
+
+- **Left/centre: canvas** (React Flow): node palette, drag to add, connect handles, edge label editing inline, multi-select, copy/paste, undo/redo, snap to grid, minimap, zoom controls.
+- **Layout**: automatic by default with a per-Way Auto/Manual toggle (§5.6), computed with ELK.js (layered, top-down).
+- **Right: properties panel** with two tabs for the selected node/connection:
+  - **Properties**: title, type-specific settings, content editor (TipTap), conditions.
+  - **Style** (stored in `node.style` / `edge.style`, versioned and diffed like other changes; exported to Mermaid as `style`/`linkStyle`):
+    - Nodes: icon (curated searchable set; *Default* = type icon, *No icon*), colour presets from a palette of **soft** (translucent tint, theme text colour — works in light and dark mode) and **solid** (strong fill, white text) swatches, custom border / background (with opacity) / text-and-icon colours, border pattern (solid, dashed, dotted) and width (1–4px), corners (rounded, square, pill) where the shape allows, bold title, and reset.
+    - Connections: line colour (palette or custom) and pattern (solid, dashed, dotted).
+  The divider between canvas and panel is draggable (also arrow keys; double-click resets) and the width is remembered per user/browser. The runner's flowchart/content divider works the same way.
+- Connectors are drawn 2.25px wide (4px for the runner's taken path) with 16px rounded corners.
+- **Groups**: drag nodes into/out of group; collapse/expand on canvas.
+- **Preview mode**: run the draft in the runner UI without persisting a run, with a variable inspector.
+- Autosave of draft (debounced) with save-status indicator.
+
+### 8.2 Mermaid import/export
+
+- **Export**: generate `flowchart TD` with nodes (`[ ]` step, `{ }` decision, `([ ])` start/end, `[[ ]]` sub-flow), `subgraph` for groups, `-->|label|` for edge labels. Content is not exported (titles only); optional "export with content as JSON".
+- **Import**: parse Mermaid flowchart into nodes/edges/groups, map shapes to node types (`{}` → Decision, first node → Start if none designated, sinks → End), then run auto-layout. Unsupported syntax produces warnings, not failure.
+- Native lossless format: **Ways bundle** (`.ways.json`) export/import: a single JSON file containing metadata, the graph, and assets (base64), with asset ids remapped on import.
+
+### 8.3 Edit locking
+
+- Opening a draft for edit acquires a lock (heartbeat every 30s, expires after 2 min without heartbeat).
+- Others see "Being edited by X" and get read-only view. Admins can break a lock.
+- Drafts are locked while **in review** (§9).
+
+### 8.4 Comments *(Phase 2)*
+
+- Threaded comments on a node (pinned in canvas), resolvable; @mentions trigger notifications.
+
+## 9. Versioning & Approval Workflow
+
+```
+Draft ──submit──▶ In Review ──approve──▶ Published vN (immutable)
+  ▲                   │
+  └──reject(comments)─┘          withdraw (by author) → Draft
+```
+
+- Each Way has one **Draft** and 0..n **Versions**.
+- **Submit for review**: requires validation to pass; locks the draft; optional submission note.
+- **Review screen** (Approver): **visual diff** against the current published version.
+  - Graph diff: nodes/edges added (green), removed (red), changed (amber) on a side-by-side or overlay canvas.
+  - Content diff: per-node rich-text diff for changed nodes; metadata diff.
+- **Approve** → creates immutable Version `vN+1`, becomes the latest published; draft unlocks and continues from the published state.
+- **Reject** → requires a comment; draft unlocks and returns to Author.
+- **No self-approval**: the submitter cannot approve. (Phase 3: configurable N required approvers.)
+- **Restore**: Authors can reset the draft from any previous version (which then goes through approval).
+- **Unpublish/Archive**: Admin/Author with manage permission can archive a Way (hidden from followers; in-progress runs can complete).
+- **Notifications**: in-app (bell) in Phase 1; email in Phase 2. Events: submitted, approved, rejected, mention, lock broken.
+- Full **audit log** of workflow events (who, what, when).
+
+## 10. Runner (Follower) Experience
+
+### 10.1 Layout
+
+- **Left panel: flowchart** (React Flow, read-only), resizable and collapsible.
+  - Whole flow shown, auto-centred/zoomed on the current step on transitions.
+  - **Current** node highlighted; **visited** nodes shaded; **taken path** drawn bold; untaken branches dimmed.
+  - Clicking a **visited** node navigates back to it (recorded in the run history; subsequent path is re-evaluated as the follower proceeds).
+  - Clicking an **unvisited** node opens a **read-only preview** of its content (clearly marked "Preview — not part of your run"), with a "Return to current step" action. Inputs/checklists are disabled in preview.
+  - Groups are shown as containers; Notes hidden by default (toggle).
+- **Right panel: step content** — title, rendered content blocks, inputs, checklist, then navigation: **Back**, **Next** or **decision buttons**.
+- **Header**: Way title, version, progress indicator (steps visited), breadcrumb for sub-flows (Phase 2), Pause/Exit, Export.
+- **Mobile** (< 768px): content full-width, flowchart in a slide-out drawer.
+
+### 10.2 Behaviour
+
+- Starting a Way creates a **Run** pinned to the latest published Version.
+- Every transition is persisted (`RunEvent`); input values and checklist state saved on change (debounced).
+- **Resume**: "My runs" lists in-progress runs; deep link resumes the most recent in-progress run or offers to start new.
+- Automatic decisions resolve instantly and are shown in the path (with the rule that matched, for transparency).
+- Reaching an End node completes the run with its outcome. Completed runs are read-only; **Run again** starts a new run (optional prefill of matching inputs).
+- On back-navigation, entered values are kept and automatic decisions are re-evaluated (§16).
+- **Sub-flows** *(Phase 2)*: entering pushes a frame onto the run's call stack; left panel switches to the sub-flow chart with breadcrumb `Parent › Sub-flow`; End of sub-flow returns to the calling node's outgoing edge. Variables mapped in/out.
+- **Export** *(Phase 2)*: completed (or in-progress) run → PDF / Markdown summary: path taken, timestamps, inputs, checklist state, outcome.
+
+## 11. Runs & Analytics
+
+- **Run history** (Authors with edit permission, Admins): filter by Way, version, user, status, outcome, date.
+- **Analytics** *(Phase 2)* per Way/version:
+  - Starts, completions, completion rate, median duration.
+  - **Drop-off by step** (where in-progress/abandoned runs stopped).
+  - **Common paths** (top N) and outcome distribution; overlay as heatmap on the flowchart.
+- Runs considered **abandoned** after configurable inactivity (default 30 days).
+
+## 12. Architecture
+
+### 12.1 Stack
+
+| Layer | Choice |
+|---|---|
+| Frontend | React 18 + TypeScript + Vite, React Router, TanStack Query, **React Flow (@xyflow/react)**, **ELK.js**, **TipTap**, Tailwind CSS + shadcn/ui, Zustand (editor state) |
+| Backend | Node.js 22 + TypeScript, **Fastify**, Zod validation, **Prisma** ORM |
+| Database | **PostgreSQL 16** (incl. full-text search) |
+| Storage | Pluggable: **local disk** (default) or **S3-compatible** |
+| PDF | Playwright (headless Chromium) rendering a print route *(Phase 2)* |
+| Email | SMTP (Nodemailer); Mailpit in dev *(Phase 2)* |
+| Testing | Vitest (unit), Playwright (e2e) |
+| Deploy | No containers: single Node process serving API + SPA; `embedded-postgres` in dev, native/managed PostgreSQL in prod; `.env` config |
+
+### 12.2 Repository layout (npm workspaces)
+
+```
+ways/
+  apps/
+    web/            # React SPA (editor, runner, admin)
+    api/            # Fastify API
+  packages/
+    schema/         # Zod schemas + shared TS types (flow graph, content, API DTOs)
+    engine/         # Pure TS: validation, expression parser/evaluator, templating,
+                    # run step resolution, graph diff, Mermaid import/export
+  scripts/          # dev-db (embedded Postgres), setup helpers
+  .env.example
+  SPEC.md
+```
+
+`packages/engine` is used by both client (preview, instant feedback) and server (**authoritative** — the API recomputes transitions and validates inputs; the client cannot jump to arbitrary nodes).
+
+### 12.3 Data model (Prisma, abridged)
+
+```
+User(id, email, name, passwordHash, roles[], createdAt, disabledAt?)
+UserGroup(id, name) ; UserGroupMember(groupId, userId)
+Session(id=sha256(token), userId, csrf, expiresAt) ; PasswordResetToken(id=sha256(token), userId, expiresAt, usedAt?)
+Folder(id, parentId?, name)
+FolderPermission(folderId, principalType[user|group], principalId, level[view|edit|manage])
+Way(id, folderId, title, description, ownerId, status[active|archived], createdAt)
+Tag(id, name) ; WayTag(wayId, tagId)
+Draft(wayId PK, graph JSONB, state[editing|in_review], lockedById?, lockExpiresAt?, updatedAt, updatedById)
+Version(id, wayId, number, graph JSONB, publishedAt, publishedById, submittedById, searchVector tsvector)
+Review(id, wayId, baseVersionId?, snapshot JSONB, submittedById, note, status[pending|approved|rejected|withdrawn], reviewerId?, comment?, decidedAt?)
+Asset(id, wayId, key, filename, mimeType, size, uploadedById, createdAt)
+Run(id, wayId, versionId, userId, status[in_progress|completed|abandoned], outcome?, currentNodeId, callStack JSONB, variables JSONB, checklist JSONB, startedAt, updatedAt, completedAt?)
+RunEvent(id, runId, type[enter|back|decision|auto_decision|input|complete], nodeId, edgeId?, data JSONB, at)
+Notification(id, userId, type, payload JSONB, readAt?, createdAt)
+Settings(id=1, appName, logoAssetId?, accentColor, runRetentionDays?)
+Comment(id, wayId, nodeId, parentId?, authorId, body, resolvedAt?, createdAt)      -- Phase 2
+AuditLog(id, actorId, action, entityType, entityId, data JSONB, at)
+```
+
+**Graph JSON** (`packages/schema`):
+
+```ts
+type FlowGraph = {
+  schemaVersion: 1;
+  layout?: { mode: 'auto' | 'manual' }; // default auto
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+  variables: VariableDef[]; // derived index of input keys, for validation
+};
+type FlowNode = {
+  id: string;
+  type: 'start' | 'end' | 'step' | 'decision' | 'input' | 'subflow' | 'group' | 'note';
+  title: string;
+  position: { x: number; y: number };
+  parentId?: string;          // group membership
+  size?: { w: number; h: number };
+  content?: ProseMirrorDoc;   // includes image/callout/checklist/input/attachment nodes
+  decision?: { mode: 'manual' | 'automatic' };
+  end?: { outcome: string };
+  subflow?: { wayId: string; version: number | 'latest'; inMap: Record<string,string>; outMap: Record<string,string> };
+  group?: { collapsed: boolean; color?: string };
+};
+type FlowEdge = {
+  id: string; source: string; target: string;
+  label?: string; condition?: string; isDefault?: boolean;
+};
+```
+
+### 12.4 API (REST, JSON, `/api/v1`)
+
+| Area | Endpoints |
+|---|---|
+| Auth | `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/password-reset`, `POST /auth/password-reset/confirm`, `POST /setup` |
+| Users/Admin | `GET/POST /users`, `PATCH /users/:id`, `GET/POST /groups`, … |
+| Folders | `GET /folders` (tree), `POST /folders`, `PATCH/DELETE /folders/:id`, `PUT /folders/:id/permissions` |
+| Ways | `GET /ways?folder&tag&q`, `POST /ways`, `GET/PATCH /ways/:id`, `POST /ways/:id/archive` |
+| Draft | `GET /ways/:id/draft`, `PUT /ways/:id/draft` (graph, optimistic `updatedAt`), `POST /ways/:id/draft/lock`, `POST /ways/:id/draft/heartbeat`, `DELETE /ways/:id/draft/lock`, `POST /ways/:id/draft/validate`, `POST /ways/:id/draft/restore/:version` |
+| Import/Export | `POST /ways/:id/draft/import/mermaid`, `GET /ways/:id/export/mermaid`, `GET /ways/:id/export/bundle`, `POST /ways/import/bundle` |
+| Review | `POST /ways/:id/reviews` (submit), `POST /reviews/:id/withdraw`, `GET /reviews?status=pending`, `GET /reviews/:id` (+ diff), `POST /reviews/:id/approve`, `POST /reviews/:id/reject` |
+| Versions | `GET /ways/:id/versions`, `GET /ways/:id/versions/:n` |
+| Assets | `POST /ways/:id/assets` (multipart), `GET /assets/:id` (permission-checked stream) |
+| Runs | `POST /ways/:id/runs`, `GET /runs?mine=1&status`, `GET /runs/:id`, `POST /runs/:id/advance` `{edgeId?}`, `POST /runs/:id/back` `{nodeId}`, `PATCH /runs/:id/state` `{variables, checklist}`, `GET /runs/:id/export?format=pdf|md` |
+| Analytics | `GET /ways/:id/analytics?version` *(Phase 2)* |
+| Search | `GET /search?q` |
+| Notifications | `GET /notifications`, `POST /notifications/:id/read` |
+| Settings | `GET /settings/public` (name, logo, accent — unauthenticated), `GET/PATCH /settings` (Admin) |
+
+### 12.5 Security
+
+- Server-side authorisation on every endpoint (role + folder permission); no reliance on client checks.
+- CSRF protection (double-submit token) for cookie auth; rate-limiting on auth endpoints.
+- Rich content sanitised on render (ProseMirror schema whitelist; no raw HTML); embeds limited to an allowlist.
+- Uploaded files: MIME sniffing, size limits, served only via the permission-checked asset endpoint with `Content-Disposition`, `X-Content-Type-Options: nosniff`; SVG served as attachment only.
+- Expression evaluator is sandboxed (parser, not `eval`), with length/depth limits.
+
+## 13. Non-functional Requirements
+
+- Editor smooth with ≥ 300 nodes; runner initial load < 2s on a typical LAN for a 100-node Way.
+- Accessibility: WCAG 2.1 AA for runner (keyboard navigation of decisions, focus management on step change, alt text required for images on submit — warning).
+- Browsers: latest Chrome, Edge, Firefox, Safari.
+- Backups: documented `pg_dump` + copy of the asset directory (or S3 bucket).
+- i18n-ready UI strings (English only in v1).
+
+## 14. Phasing
+
+### Phase 1 — MVP
+1. Monorepo scaffold, embedded-Postgres dev setup, lint/typecheck/test scripts.
+2. Auth (email/password), setup wizard, roles (Admin/Author/Approver/Follower), user admin.
+3. Folders, tags, per-folder permissions, full-text search, deep links.
+4. Visual editor: all node types except Sub-flow execution (node type may exist but disabled), Groups, edge labels/conditions, auto-layout, undo/redo, autosave, validation.
+5. Mermaid import/export; Ways JSON bundle import/export.
+6. Content: rich text, images/paste, callouts, embeds, attachments, checklists, input fields, templating.
+7. Runner: left chart (highlighting, back-nav, read-only preview), right content, manual & automatic decisions, persisted resumable runs, "My runs".
+8. Draft → Review (visual graph + content diff) → Publish; reject with comments; no self-approval; restore version; archive.
+9. Edit locking; in-app notifications; audit log.
+10. Branding settings (name, logo, accent colour), light/dark mode; run retention setting and nightly cleanup job.
+
+### Phase 2
+Sub-flows (call/return, breadcrumb, variable mapping) · image annotation · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
+
+### Phase 3
+OIDC SSO · real-time co-editing (Yjs) · configurable N approvers · webhooks & public API (tokens).
+
+## 15. Phase 1 Acceptance Criteria (key scenarios)
+
+1. Admin completes setup, creates an Author, an Approver, and a Follower.
+2. Author creates a Way in folder "IT", builds Start → Input (`os` select) → automatic Decision (`os == "Windows"` / default) → two Steps with screenshots and a required checklist → End nodes "Resolved"/"Escalated", grouped in a "Diagnosis" group.
+3. Validation flags a missing default edge; fixed; submit succeeds and locks the draft.
+4. Author cannot approve; Approver sees the diff, rejects with a comment; Author edits and resubmits; Approver approves → v1 published.
+5. Follower with view on "IT" finds the Way via search, runs it: chart highlights current/visited/path; checklist gates Next; `{{os}}` renders in content; previews an unvisited node read-only; pauses, returns later, resumes at same step; completes with outcome.
+6. Author publishes v2; Follower's in-progress v1 run continues on v1; new runs use v2.
+7. Follower without permission on "HR" cannot see or open HR Ways (UI and API).
+8. Mermaid exported from the Way re-imports into a new draft with equivalent nodes, edges, labels, and subgraphs.
+9. A second Author opening the draft sees "Being edited by X" and read-only mode.
+
+## 16. Resolved Decisions
+
+| Topic | Decision |
+|---|---|
+| Completed runs | Read-only record. **"Run again"** starts a new run on the latest published version, with an optional "prefill from previous run" (matching variable keys only). |
+| Back-navigation values | Previously entered values are **kept** (prefilled when moving forward again). Automatic decisions are **re-evaluated** with current values. Run summary/export includes only values captured on nodes in the **final path**. |
+| Retention | Data kept **indefinitely** by default. Admin setting: retention days for completed/abandoned runs (blank = forever); nightly job purges expired runs and their events. Assets referenced by any Version are retained (including archived Ways). Draft assets not referenced by the draft or any version are purged after **7 days**. |
+| Branding | **Phase 1**: Admin sets app name, logo, and accent colour; light/dark mode follows system preference with a user toggle. Custom CSS deferred. |

@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest';
+import type { FlowEdge, FlowGraph, FlowNode } from '@ways/schema';
+import { computeLayout, SOCKET_RADIUS, type LayoutResult } from './layout';
+
+const node = (id: string, type: FlowNode['type'] = 'step', extra: Partial<FlowNode> = {}): FlowNode => ({ id, type, title: id, position: { x: 0, y: 0 }, ...extra });
+const edge = (source: string, target: string, label?: string): FlowEdge => ({ id: `${source}-${target}`, source, target, ...(label ? { label } : {}) });
+const graph = (nodes: FlowNode[], edges: FlowEdge[]): FlowGraph => ({ schemaVersion: 1, nodes, edges });
+
+/** Absolute box of a node (layout positions are relative to the parent group). */
+function abs(g: FlowGraph, l: LayoutResult, id: string) {
+  let { x, y } = l.nodes.get(id)!;
+  const { w, h } = l.nodes.get(id)!;
+  let p = g.nodes.find((n) => n.id === id)?.parentId;
+  while (p) {
+    x += l.nodes.get(p)!.x;
+    y += l.nodes.get(p)!.y;
+    p = g.nodes.find((n) => n.id === p)?.parentId;
+  }
+  return { x, y, w, h, cx: x + w / 2 };
+}
+
+describe('computeLayout', () => {
+  it('stacks a linear chain directly beneath each other, centred', async () => {
+    const g = graph([node('s', 'start'), node('a'), node('b', 'input'), node('e', 'end')], [edge('s', 'a'), edge('a', 'b'), edge('b', 'e')]);
+    const l = await computeLayout(g);
+    const boxes = ['s', 'a', 'b', 'e'].map((id) => abs(g, l, id));
+    expect(new Set(boxes.map((b) => b.cx)).size).toBe(1);
+    for (let i = 1; i < boxes.length; i++) expect(boxes[i].y).toBeGreaterThan(boxes[i - 1].y + boxes[i - 1].h);
+    // Edges are straight vertical lines.
+    for (const r of l.edges.values()) expect(new Set(r.points.map((p) => p.x)).size).toBe(1);
+  });
+
+  it('spaces decision branches evenly, centred under the decision, in option order', async () => {
+    const g = graph(
+      [node('s', 'start'), node('d', 'decision'), node('x'), node('y'), node('z'), node('e', 'end')],
+      [edge('s', 'd'), edge('d', 'x', 'One'), edge('d', 'y', 'Two'), edge('d', 'z', 'Three'), edge('x', 'e'), edge('y', 'e'), edge('z', 'e')],
+    );
+    const l = await computeLayout(g);
+    const [x, y, z, d] = ['x', 'y', 'z', 'd'].map((id) => abs(g, l, id));
+    expect(x.cx).toBeLessThan(y.cx);
+    expect(y.cx).toBeLessThan(z.cx);
+    expect(Math.abs(y.cx - x.cx - (z.cx - y.cx))).toBeLessThanOrEqual(1);
+    expect(Math.abs(d.cx - y.cx)).toBeLessThanOrEqual(1);
+    expect(x.y).toBe(y.y);
+    expect(l.edges.get('d-x')!.label).toBeDefined();
+  });
+
+  it('routes edges in absolute coordinates from bottom-centre to top-centre, including inside groups', async () => {
+    const g = graph(
+      [node('s', 'start'), node('grp', 'group', { group: { collapsed: false } }), node('a', 'step', { parentId: 'grp' }), node('b', 'decision', { parentId: 'grp' }), node('e', 'end'), node('f', 'end')],
+      [edge('s', 'a'), edge('a', 'b'), edge('b', 'e', 'Yes'), edge('b', 'f', 'No')],
+    );
+    const l = await computeLayout(g);
+    for (const [from, to] of [
+      ['s', 'a'],
+      ['a', 'b'],
+      ['b', 'e'],
+    ] as const) {
+      const pts = l.edges.get(`${from}-${to}`)!.points;
+      const f = abs(g, l, from);
+      const t = abs(g, l, to);
+      expect(pts[0]).toEqual({ x: Math.round(f.cx), y: Math.round(f.y + f.h) });
+      // Arrow tip stops at the outer edge of the target's socket.
+      expect(pts[pts.length - 1]).toEqual({ x: Math.round(t.cx), y: Math.round(t.y) - SOCKET_RADIUS });
+    }
+    // Labels sit between the decision and its targets.
+    const b = abs(g, l, 'b');
+    const label = l.edges.get('b-e')!.label!;
+    expect(label.y).toBeGreaterThan(b.y + b.h - 1);
+    expect(label.y).toBeLessThan(abs(g, l, 'e').y);
+    const grp = abs(g, l, 'grp');
+    const a = abs(g, l, 'a');
+    expect(a.x).toBeGreaterThan(grp.x);
+    expect(a.y + a.h).toBeLessThan(grp.y + grp.h);
+  });
+
+  it('keeps Start at the top and option order when the flow loops back', async () => {
+    const g = graph(
+      [node('grp', 'group', { group: { collapsed: false } }), node('z', 'step', { parentId: 'grp' }), node('s', 'start'), node('a'), node('d', 'decision'), node('x'), node('y'), node('k', 'decision'), node('e', 'end')],
+      [edge('s', 'a'), edge('a', 'd'), edge('d', 'x', 'One'), edge('d', 'y', 'Two'), edge('d', 'z', 'Three'), edge('x', 'k'), edge('y', 'k'), edge('z', 'k'), edge('k', 'e', 'Yes'), edge('k', 'a', 'No')],
+    );
+    const l = await computeLayout(g);
+    const ys = ['s', 'a', 'd', 'x', 'k', 'e'].map((id) => abs(g, l, id).y);
+    expect([...ys].sort((p, q) => p - q)).toEqual(ys);
+    const [x, y, z] = ['x', 'y', 'z'].map((id) => abs(g, l, id).cx);
+    expect(x).toBeLessThan(y);
+    expect(y).toBeLessThan(z);
+  });
+
+  it('attaches edges to a collapsed group and hides edges inside it', async () => {
+    const g = graph(
+      [node('s', 'start'), node('grp', 'group', { group: { collapsed: true } }), node('a', 'step', { parentId: 'grp' }), node('b', 'step', { parentId: 'grp' }), node('e', 'end')],
+      [edge('s', 'a'), edge('a', 'b'), edge('b', 'e')],
+    );
+    const l = await computeLayout(g);
+    expect(l.edges.get('s-a')).toMatchObject({ source: 's', target: 'grp' });
+    expect(l.edges.get('b-e')).toMatchObject({ source: 'grp', target: 'e' });
+    expect(l.edges.get('a-b')!.hidden).toBe(true);
+    expect(l.nodes.has('a')).toBe(false);
+  });
+});
