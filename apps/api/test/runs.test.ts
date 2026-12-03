@@ -1,0 +1,110 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { adminClient, Client, createWay, publish, sampleGraph, unique, userClient } from './helpers';
+
+describe('runs', () => {
+  let admin: Client;
+  let author: Client;
+  let follower: Client;
+  let other: Client;
+  let wayId: string;
+
+  beforeAll(async () => {
+    admin = await adminClient();
+    author = (await userClient(admin, ['author'])).client;
+    follower = (await userClient(admin, ['follower'], 'Follower')).client;
+    other = (await userClient(admin, ['follower'], 'Other')).client;
+    const folderId = (await admin.post('/folders', { name: unique('Runs') })).data.id;
+    wayId = await createWay(author, folderId);
+    await publish(author, admin, wayId);
+  });
+
+  async function start(client = follower) {
+    const r = await client.post(`/ways/${wayId}/runs`);
+    expect(r.status).toBe(200);
+    return r.data.id as string;
+  }
+
+  it('enforces required inputs and checklists, and routes automatic decisions', async () => {
+    const id = await start();
+    expect((await follower.post(`/runs/${id}/advance`)).data.state.path).toEqual(['start', 'ask']);
+    const blocked = await follower.post(`/runs/${id}/advance`);
+    expect(blocked.status).toBe(400);
+    expect(blocked.data.details.code).toBe('requirements');
+
+    await follower.patch(`/runs/${id}/state`, { variables: { os: 'Windows' } });
+    const r = await follower.post(`/runs/${id}/advance`);
+    expect(r.data.state.path).toEqual(['start', 'ask', 'route', 'win']);
+    expect(r.data.transitions.map((t: any) => t.type)).toEqual(['enter', 'auto_decision']);
+
+    expect((await follower.post(`/runs/${id}/advance`)).data.error).toMatch(/Rebooted/);
+    await follower.patch(`/runs/${id}/state`, { checklist: { c1: true } });
+    const done = await follower.post(`/runs/${id}/advance`);
+    expect(done.data.status).toBe('completed');
+
+    const run = await follower.get(`/runs/${id}`);
+    expect(run.data).toMatchObject({ status: 'completed', outcome: 'Resolved', version: 1 });
+    expect(run.data.events.map((e: any) => e.type)).toEqual(['enter', 'enter', 'enter', 'auto_decision', 'enter', 'complete']);
+    // Completed runs are read-only.
+    expect((await follower.post(`/runs/${id}/back`, { nodeId: 'ask' })).status).toBe(409);
+  });
+
+  it('keeps answers when going back and re-evaluates rules going forward', async () => {
+    const id = await start();
+    await follower.post(`/runs/${id}/advance`);
+    await follower.patch(`/runs/${id}/state`, { variables: { os: 'Windows' } });
+    await follower.post(`/runs/${id}/advance`);
+    expect((await follower.post(`/runs/${id}/back`, { nodeId: 'route' })).status).toBe(400); // automatic decisions can't be revisited
+    const back = await follower.post(`/runs/${id}/back`, { nodeId: 'ask' });
+    expect(back.data.state).toMatchObject({ path: ['start', 'ask'], variables: { os: 'Windows' } });
+    await follower.patch(`/runs/${id}/state`, { variables: { os: 'Mac' } });
+    expect((await follower.post(`/runs/${id}/advance`)).data.state.path.at(-1)).toBe('mac');
+  });
+
+  it('ignores unknown variables and checklist items', async () => {
+    const id = await start();
+    const r = await follower.patch(`/runs/${id}/state`, { variables: { os: 'Mac', injected: 'x' }, checklist: { c1: true, bogus: true } });
+    expect(r.data.state.variables).toEqual({ os: 'Mac' });
+    expect(r.data.state.checklist).toEqual({ c1: true });
+  });
+
+  it("protects runs from other users; authors with edit access can view but not change them", async () => {
+    const id = await start();
+    expect((await other.get(`/runs/${id}`)).status).toBe(404);
+    expect((await other.post(`/runs/${id}/advance`)).status).toBe(403);
+    expect((await author.get(`/runs/${id}`)).data.isOwner).toBe(false);
+    expect((await author.post(`/runs/${id}/advance`)).status).toBe(403);
+    const history = await author.get(`/ways/${wayId}/runs`);
+    expect(history.data.some((r: any) => r.id === id)).toBe(true);
+  });
+
+  it('keeps in-progress runs on their version and starts new runs on the latest, with optional prefill', async () => {
+    const id = await start();
+    await follower.post(`/runs/${id}/advance`);
+    await follower.patch(`/runs/${id}/state`, { variables: { os: 'Mac' } });
+
+    await author.post(`/ways/${wayId}/draft/lock`);
+    const g = sampleGraph();
+    g.nodes[0].title = 'Begin';
+    await author.put(`/ways/${wayId}/draft`, { graph: g });
+    expect(await publish(author, admin, wayId)).toBe(2);
+
+    await follower.post(`/runs/${id}/advance`);
+    const finished = await follower.post(`/runs/${id}/advance`);
+    expect(finished.data.status).toBe('completed');
+    expect((await follower.get(`/runs/${id}`)).data.version).toBe(1);
+
+    const again = await follower.post(`/ways/${wayId}/runs`, { prefillFromRunId: id });
+    const run2 = await follower.get(`/runs/${again.data.id}`);
+    expect(run2.data).toMatchObject({ version: 2, state: { variables: { os: 'Mac' } } });
+    // Can't prefill from someone else's run.
+    expect((await other.post(`/ways/${wayId}/runs`, { prefillFromRunId: id })).status).toBe(404);
+  });
+
+  it('lists my runs with their current step', async () => {
+    const id = await start();
+    const mine = await follower.get('/runs?status=in_progress');
+    expect(mine.data.find((r: any) => r.id === id)).toMatchObject({ currentStepTitle: expect.any(String), status: 'in_progress' });
+    await follower.post(`/runs/${id}/abandon`);
+    expect((await follower.get(`/runs/${id}`)).data.status).toBe('abandoned');
+  });
+});
