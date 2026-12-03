@@ -1,0 +1,163 @@
+import { expect, test, type Browser, type Page } from '@playwright/test';
+
+/**
+ * Phase 1 acceptance journeys through the real UI, against a production-mode server.
+ * Each step uses its own browser context (one per user) and builds on the previous step.
+ */
+
+const PASSWORD = 'password1234';
+const USERS = {
+  admin: { name: 'Ada Admin', email: 'admin@e2e.local' },
+  author: { name: 'Arthur Author', email: 'author@e2e.local' },
+  approver: { name: 'Pat Approver', email: 'approver@e2e.local' },
+  follower: { name: 'Fran Follower', email: 'follower@e2e.local' },
+};
+const WAY = 'Set up a new starter';
+const FLOW = `flowchart TD
+  A([Start]) --> B{Laptop or desktop?}
+  B -->|Laptop| C[Set up the laptop]
+  B -->|Desktop| D[Set up the desktop]
+  C --> E([Done])
+  D --> E`;
+
+async function signIn(browser: Browser, who: keyof typeof USERS): Promise<Page> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.getByLabel('Email').fill(USERS[who].email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'All Ways' })).toBeVisible();
+  return page;
+}
+
+test.describe.serial('Phase 1 journeys', () => {
+  test('first-run setup creates the administrator', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: /set up Ways/i })).toBeVisible();
+    await page.getByLabel('Your name').fill(USERS.admin.name);
+    await page.getByLabel('Email').fill(USERS.admin.email);
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: /Create admin/ }).click();
+    await expect(page.getByRole('heading', { name: 'All Ways' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Admin', exact: true }).first()).toBeVisible();
+  });
+
+  test('admin creates users and a restricted folder', async ({ browser }) => {
+    const page = await signIn(browser, 'admin');
+    await page.getByRole('link', { name: 'Admin', exact: true }).first().click();
+    for (const [who, role] of [
+      ['author', 'author'],
+      ['approver', 'approver'],
+      ['follower', 'follower'],
+    ] as const) {
+      await page.getByRole('button', { name: 'Add user' }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.getByLabel('Name').fill(USERS[who].name);
+      await dialog.getByLabel('Email').fill(USERS[who].email);
+      await dialog.getByLabel('Initial password').fill(PASSWORD);
+      // Followers are ticked by default; set exactly the wanted role.
+      for (const r of ['admin', 'author', 'approver', 'follower']) {
+        const box = dialog.getByRole('checkbox', { name: new RegExp(`^${r}`, 'i') });
+        if ((await box.isChecked()) !== (r === role)) await box.click();
+      }
+      await dialog.getByRole('button', { name: 'Create user' }).click();
+      await expect(page.getByRole('cell', { name: USERS[who].email })).toBeVisible();
+    }
+
+    await page.getByRole('link', { name: 'Library' }).click();
+    for (const name of ['IT', 'HR']) {
+      await page.getByRole('button', { name: 'New folder' }).click();
+      await page.getByRole('dialog').getByLabel('Name').fill(name);
+      await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
+      await expect(page.getByRole('heading', { name })).toBeVisible();
+      await page.getByRole('link', { name: 'All Ways' }).click();
+    }
+    // Restrict HR to admins only.
+    await page.getByRole('link', { name: 'HR' }).hover();
+    await page.getByRole('button', { name: 'Manage HR' }).click();
+    await page.getByRole('dialog').getByRole('checkbox', { name: /Inherit permissions/ }).uncheck();
+    await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+  });
+
+  test('author builds a Way from Mermaid, adds content and submits it', async ({ browser }) => {
+    const page = await signIn(browser, 'author');
+    await page.getByRole('link', { name: 'IT' }).click();
+    await page.getByRole('button', { name: 'New Way' }).click();
+    await page.getByRole('dialog').getByLabel('Title').fill(WAY);
+    await page.getByRole('dialog').getByLabel('Tags').fill('onboarding');
+    await page.getByRole('button', { name: 'Create & open editor' }).click();
+    await expect(page.getByText('All changes saved')).toBeVisible();
+
+    await page.getByRole('button', { name: 'Mermaid' }).click();
+    await page.getByRole('dialog').getByPlaceholder(/flowchart TD/).fill(FLOW);
+    page.once('dialog', (d) => d.accept());
+    await page.getByRole('dialog').getByRole('button', { name: 'Import' }).click();
+    await expect(page.locator('.react-flow__node[data-id="C"]')).toBeVisible();
+
+    // Content with a template variable and a required checklist.
+    await page.locator('.react-flow__node[data-id="C"]').click();
+    const editor = page.locator('aside .ProseMirror');
+    await editor.click();
+    await editor.pressSequentially('Hi {{user.name}}, charge your laptop first.');
+    await page.getByRole('button', { name: 'Checklist' }).click();
+    await page.getByPlaceholder('Item text').fill('Laptop is charged');
+
+    // Styling tab.
+    await page.getByRole('tab', { name: 'Style' }).click();
+    await page.getByRole('button', { name: 'Green (soft)' }).click();
+    await page.getByRole('tab', { name: 'Properties' }).click();
+
+    await expect(page.getByRole('button', { name: '0 errors · 0 warnings' })).toBeVisible();
+    await expect(page.getByText('All changes saved')).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Submit for review' }).click();
+    await page.getByRole('dialog').getByPlaceholder(/What changed/).fill('First version');
+    await page.getByRole('dialog').getByRole('button', { name: 'Submit' }).click();
+    await expect(page.getByText('In review').first()).toBeVisible();
+  });
+
+  test('approver reviews the diff and publishes', async ({ browser }) => {
+    const page = await signIn(browser, 'approver');
+    await page.getByRole('link', { name: /Reviews/ }).click();
+    await page.getByRole('link', { name: new RegExp(WAY) }).click();
+    await expect(page.getByText('First version').first()).toBeVisible();
+    await expect(page.getByText(/\+\d+ added/)).toBeVisible();
+    await page.getByRole('button', { name: 'Approve & publish' }).click();
+    await expect(page.getByText('Published as v1')).toBeVisible();
+  });
+
+  test('follower finds, runs, resumes and completes the Way', async ({ browser }) => {
+    const page = await signIn(browser, 'follower');
+    // Restricted folder is invisible; IT is visible.
+    await expect(page.getByRole('link', { name: 'HR' })).toHaveCount(0);
+    await page.getByLabel('Search').fill('charge your laptop');
+    await page.getByRole('link', { name: new RegExp(WAY) }).click();
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+
+    const content = page.locator('section');
+    await content.getByRole('button', { name: 'Start' }).click();
+    await expect(content.getByRole('heading', { name: 'Laptop or desktop?' })).toBeVisible();
+    await content.getByRole('button', { name: 'Laptop' }).click();
+    await expect(content.getByRole('heading', { name: 'Set up the laptop' })).toBeVisible();
+    await expect(content.getByText(`Hi ${USERS.follower.name}, charge your laptop first.`)).toBeVisible();
+
+    // The required checklist blocks progress.
+    await content.getByRole('button', { name: 'Next' }).click();
+    await expect(content.getByText('Tick "Laptop is charged"')).toBeVisible();
+    await content.getByRole('checkbox', { name: /Laptop is charged/ }).check();
+    // Resume after a reload keeps the step and the ticked item.
+    await page.waitForTimeout(300);
+    await page.reload();
+    await expect(content.getByRole('heading', { name: 'Set up the laptop' })).toBeVisible();
+    await expect(content.getByRole('checkbox', { name: /Laptop is charged/ })).toBeChecked();
+
+    await content.getByRole('button', { name: 'Next' }).click();
+    await expect(content.getByText('Complete')).toBeVisible();
+    await expect(content.getByRole('listitem').filter({ hasText: 'Set up the laptop' })).toBeVisible();
+
+    await page.getByRole('link', { name: 'My runs' }).click();
+    await page.getByRole('tab', { name: 'Finished' }).click();
+    await expect(page.getByText(WAY)).toBeVisible();
+  });
+});

@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useCallback, useContext, useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { cloneElement, createContext, forwardRef, isValidElement, useCallback, useContext, useEffect, useId, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
@@ -53,10 +53,14 @@ export function Label({ children, className, htmlFor }: { children: ReactNode; c
 }
 
 export function Field({ label, children, hint, className }: { label: ReactNode; children: ReactNode; hint?: ReactNode; className?: string }) {
+  // Associate the label with a single form control child (for screen readers and click-to-focus).
+  const generated = useId();
+  const child = isValidElement<{ id?: string }>(children) ? children : null;
+  const id = child ? child.props.id ?? generated : undefined;
   return (
     <div className={cn('mb-3', className)}>
-      <Label>{label}</Label>
-      {children}
+      <Label htmlFor={id}>{label}</Label>
+      {child ? cloneElement(child, { id }) : children}
       {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
     </div>
   );

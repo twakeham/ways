@@ -5,3 +5,5 @@ dist
 *.log
 apps/web/dist
 apps/api/dist
+test-results
+playwright-report

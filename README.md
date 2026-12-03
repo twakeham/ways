@@ -31,10 +31,21 @@ Emails (password resets, invites) are printed to the API console unless SMTP is 
 ### Useful commands
 
 ```powershell
-npm test            # engine unit tests (Vitest)
+npm test            # unit tests + API integration tests (Vitest)
+npm run test:e2e    # end-to-end browser tests (Playwright)
 npm run typecheck   # TypeScript across engine, api and web
 npm run db:migrate  # apply Prisma migrations to DATABASE_URL
 ```
+
+### Tests
+
+| Suite | Location | What it covers |
+|---|---|---|
+| Unit (`vitest --project unit`) | `packages/**`, `apps/web/src/**` `*.test.ts` | Expression language, validation, run engine, diff, Mermaid, auto layout |
+| API (`vitest --project api`) | `apps/api/test` | Auth/sessions/CSRF, authoring & review workflow, folder permissions, runs, assets and bundles — in-process requests against a dedicated embedded Postgres on port **54330** (fresh `ways_test` database each run) |
+| End-to-end (`npm run test:e2e`) | `e2e` | The Phase 1 acceptance journeys through the real UI: setup → users/folders → author builds and submits → approver publishes → follower runs, resumes and completes. Runs the app **in production mode** (single process serving the built SPA + API) on port **3100** against a fresh embedded Postgres on port **54331** |
+
+First-time e2e setup: `npx playwright install chromium`. Test databases live under `.data/pg-test` and `.data/pg-e2e` and never touch your development data.
 
 To change the database schema, edit `apps/api/prisma/schema.prisma`, then (with `npm run db` running):
 
@@ -57,6 +68,8 @@ Ways runs as a single Node.js process that serves both the API and the built web
    ```
 4. Start it with `npm start`, under a process manager (a Windows Service via NSSM, systemd, or PM2). Put a TLS-terminating reverse proxy in front of it.
 
+With `NODE_ENV=production`, session cookies are marked `Secure`, so browsers only send them over HTTPS (plain HTTP works only on `localhost`). This production path is exercised by the end-to-end tests; [scripts/e2e-server.mjs](scripts/e2e-server.mjs) is a working example of the required environment.
+
 File uploads go to `STORAGE_LOCAL_DIR` (default `.data/assets`). Set `STORAGE_DRIVER=s3` and the `S3_*` variables to use S3-compatible storage instead.
 
 **Backups:** `pg_dump` the database, and copy the asset directory (or the S3 bucket).
@@ -68,5 +81,6 @@ apps/api        Fastify + Prisma API (also serves the built SPA)
 apps/web        React + Vite SPA (editor, runner, review, admin)
 packages/schema Shared types and Zod schemas (flow graph, content)
 packages/engine Pure TS: expressions, templating, validation, run engine, diff, Mermaid
-scripts/        dev-db (embedded Postgres)
+scripts/        dev-db (embedded Postgres), e2e-server (production-mode server for e2e tests)
+e2e/            Playwright end-to-end tests
 ```

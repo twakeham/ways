@@ -13,9 +13,11 @@
     "build": "npm run build -w @ways/web && npm run build -w @ways/api",
     "start": "npm run start -w @ways/api",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "typecheck": "tsc -p packages/engine --noEmit && tsc -p apps/api --noEmit && tsc -p apps/web --noEmit"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "concurrently": "^9.1.0",
     "embedded-postgres": "17.12.0-beta.19",
     "typescript": "^5.7.2",
