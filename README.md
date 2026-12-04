@@ -1,5 +1,7 @@
 # Ways
 
+[![CI](https://github.com/twakeham/ways/actions/workflows/ci.yml/badge.svg)](https://github.com/twakeham/ways/actions/workflows/ci.yml)
+
 Ways is a web app for building and following guided process flows. Authors draw a flowchart (steps, decisions, groups, labelled connections) and attach rich content to each step. Followers are walked through it: the flowchart on the left highlights where they are, and the step content (text, screenshots, callouts, checklists, inputs, decision buttons) is on the right.
 
 See [SPEC.md](SPEC.md) for the full product and technical specification.
