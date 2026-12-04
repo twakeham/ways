@@ -190,6 +190,10 @@ test.describe.serial('Phase 1 journeys', () => {
     await author.getByRole('button', { name: 'Copy link' }).click();
     await expect(author.getByRole('button', { name: 'Copied' })).toBeVisible();
     expect(await author.evaluate(() => navigator.clipboard.readText())).toMatch(/\/ways\/it\/set-up-a-new-starter$/);
+    await author.getByRole('button', { name: 'More copy options' }).click();
+    await author.getByRole('menuitem', { name: /Link to run/ }).click();
+    await expect(author.getByRole('button', { name: 'Run link copied' })).toBeVisible();
+    expect(await author.evaluate(() => navigator.clipboard.readText())).toMatch(/\/ways\/it\/set-up-a-new-starter\/run$/);
     await author.getByLabel('Review interval').selectOption({ label: 'Every 1 year' });
     await author.getByRole('button', { name: 'Request change' }).click();
     await expect(author.getByText('A change to these settings is awaiting approval')).toBeVisible();
