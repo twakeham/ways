@@ -29,9 +29,6 @@ const ROOT_OPTIONS: Record<string, string> = {
   'elk.spacing.edgeLabel': '4',
 };
 
-/** Labels sit on their line (ELK reserves room for them there, so they never overlap other labels). */
-const LABEL_OPTIONS = { 'elk.edgeLabels.inline': 'true', 'elk.edgeLabels.placement': 'CENTER' };
-
 const GROUP_PADDING = '[top=44,left=24,bottom=24,right=24]';
 const EMPTY_GROUP = { w: 240, h: 120 };
 /** Radius of the connection sockets (handles) drawn on node borders; see `handleCls` in nodes.tsx. */
@@ -194,7 +191,7 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
       id: e.id,
       sources: [`${source}__out`],
       targets: [`${target}__in`],
-      ...(text ? { labels: [{ text, ...labelSize(text), layoutOptions: LABEL_OPTIONS }] } : {}),
+      ...(text ? { labels: [{ text, ...labelSize(text) }] } : {}),
     };
     // ELK reports coordinates relative to the edge's lowest common ancestor, so define it there.
     const targetAncestors = new Set(ancestors(target));
@@ -214,7 +211,7 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
     const widest = [text, ...labels.map((l) => `${l ?? bundleLabel(labels.length)} +${labels.length - 1}`)]
       .map((t) => labelSize(t))
       .reduce((a, b) => (b.width > a.width ? b : a));
-    elkEdges.get(id)!.labels = [{ text, ...widest, layoutOptions: LABEL_OPTIONS }];
+    elkEdges.get(id)!.labels = [{ text, ...widest }];
   }
 
   const result = await (await getElk()).layout(root);
@@ -257,55 +254,7 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
     }
   };
   collect(result, 0, 0);
-  joinIncoming(routes);
   return { nodes, edges: routes };
-}
-
-/** Height above a target at which converging connections meet (room for a rounded corner + arrow). */
-const JOIN_GAP = 26;
-/** Vertical room needed between two bends for both rounded corners. */
-const EDGE_CORNER_ROOM = 20;
-
-/**
- * ELK staggers the final horizontal jog of each connection into a shared input socket, which leaves
- * kinks and near-parallel lines just above the node. Move those jogs to one level above the target so
- * the connections meet in a clean T and share a single trunk into the socket.
- */
-function joinIncoming(routes: Map<string, EdgeRoute>) {
-  const byTarget = new Map<string, EdgeRoute[]>();
-  for (const r of routes.values()) {
-    if (r.hidden || r.points.length < 2) continue;
-    (byTarget.get(r.target) ?? byTarget.set(r.target, []).get(r.target)!).push(r);
-  }
-  for (const incoming of byTarget.values()) {
-    if (incoming.length < 2) continue;
-    // Only connections that end coming straight down onto the same point (the socket).
-    const dropsOnto = (r: EdgeRoute, at?: { x: number; y: number }) => {
-      const p = r.points;
-      const last = p[p.length - 1];
-      return p[p.length - 2].x === last.x && p[p.length - 2].y < last.y && (!at || (last.x === at.x && last.y === at.y));
-    };
-    const first = incoming.find((r) => dropsOnto(r));
-    if (!first) continue;
-    const end = first.points[first.points.length - 1];
-    const ends = incoming.filter((r) => dropsOnto(r, end));
-    if (ends.length < 2) continue;
-    const joinY = end.y - JOIN_GAP;
-    for (const r of ends) {
-      const p = r.points;
-      // Start of the final vertical run into the socket.
-      let j = p.length - 1;
-      while (j > 0 && p[j - 1].x === end.x) j--;
-      if (j === 0) continue; // already a straight drop (the trunk itself)
-      const corner = p[j - 1]; // where the jog leaves this connection's own channel
-      const above = p[j - 2];
-      // Leave it if the channel's previous bend is too close for two rounded corners.
-      if (!above || corner.y !== p[j].y || above.x !== corner.x || above.y > joinY - EDGE_CORNER_ROOM) continue;
-      if (r.label && r.label.y + r.label.h > joinY - 4 && Math.abs(r.label.x + r.label.w / 2 - corner.x) < 1) continue;
-      corner.y = joinY;
-      p[j].y = joinY;
-    }
-  }
 }
 
 /** Applies a layout's positions (and group sizes) to the graph, e.g. when switching to manual layout. */
