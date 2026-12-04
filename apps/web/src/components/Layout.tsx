@@ -134,7 +134,7 @@ export function ThemeToggle() {
 }
 
 export function Layout() {
-  const { user, isAdmin, isApprover, isAuthor } = useSession();
+  const { user, isAdmin, isApprover, isAuthor, canManageFolders } = useSession();
   const qc = useQueryClient();
   const reviews = useQuery({
     queryKey: ['reviews', 'pending-count'],
@@ -176,9 +176,9 @@ export function Layout() {
               )}
             </NavLink>
           )}
-          {isAdmin && (
+          {(isAdmin || canManageFolders) && (
             <NavLink to="/admin" className={link}>
-              <Settings className="h-4 w-4" /> <span className="hidden sm:inline">Admin</span>
+              <Settings className="h-4 w-4" /> <span className="hidden sm:inline">{isAdmin ? 'Admin' : 'Folders'}</span>
             </NavLink>
           )}
         </nav>

@@ -6,6 +6,8 @@ import { ROLES, type Role } from '@ways/schema';
 import { get, post, patch, put, del, upload, errorMessage } from '../lib/api';
 import { cn, formatDate } from '../lib/utils';
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, PageLoading, useToast } from '../components/ui';
+import { useSession } from '../lib/session';
+import { FoldersAdmin } from './AdminFolders';
 
 interface UserRow {
   id: string;
@@ -25,7 +27,16 @@ const ROLE_HELP: Record<Role, string> = {
 };
 
 export function AdminPage() {
+  const { isAdmin } = useSession();
   const link = ({ isActive }: { isActive: boolean }) => cn('rounded-md px-3 py-1.5 text-sm font-medium', isActive ? 'bg-accent/10 text-accent' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800');
+  // Folder owners/managers who aren't admins only get the Folders section.
+  if (!isAdmin)
+    return (
+      <div className="mx-auto max-w-5xl p-4 md:p-8">
+        <h1 className="mb-4 text-2xl font-bold tracking-tight">Folders</h1>
+        <FoldersAdmin />
+      </div>
+    );
   return (
     <div className="mx-auto max-w-5xl p-4 md:p-8">
       <h1 className="mb-4 text-2xl font-bold tracking-tight">Administration</h1>
@@ -35,6 +46,9 @@ export function AdminPage() {
         </NavLink>
         <NavLink to="/admin/groups" className={link}>
           Groups
+        </NavLink>
+        <NavLink to="/admin/folders" className={link}>
+          Folders
         </NavLink>
         <NavLink to="/admin/settings" className={link}>
           Settings
@@ -46,6 +60,7 @@ export function AdminPage() {
       <Routes>
         <Route path="users" element={<Users />} />
         <Route path="groups" element={<Groups />} />
+        <Route path="folders" element={<FoldersAdmin />} />
         <Route path="settings" element={<SettingsPanel />} />
         <Route path="audit" element={<Audit />} />
         <Route path="*" element={<Navigate to="users" replace />} />

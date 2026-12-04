@@ -1,18 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, Library, Plus, Search, Settings2, Tag, Trash2, Upload, X } from 'lucide-react';
-import { get, post, put, patch, del, errorMessage } from '../lib/api';
+import { ChevronDown, ChevronRight, Folder, FolderPlus, Library, Plus, Search, Settings2, Tag, Upload, X } from 'lucide-react';
+import { get, post, errorMessage } from '../lib/api';
 import { useSession } from '../lib/session';
 import { cn, timeAgo } from '../lib/utils';
-import { Badge, Button, Card, EmptyState, ErrorBox, Field, Input, Modal, PageLoading, Select, Textarea, useToast } from '../components/ui';
+import { Badge, Button, Card, EmptyState, ErrorBox, Field, Input, Modal, PageLoading, Select, Textarea } from '../components/ui';
+import { FolderIcon, FolderSettingsDialog, useFolders, type FolderRow } from '../components/folders';
 
-export interface FolderRow {
-  id: string;
-  parentId: string | null;
-  name: string;
-  level: 'view' | 'edit' | 'manage';
-}
+export { useFolders, type FolderRow };
 
 export interface WayRow {
   id: string;
@@ -29,7 +25,6 @@ export interface WayRow {
   snippet?: string;
 }
 
-export const useFolders = () => useQuery({ queryKey: ['folders'], queryFn: () => get<FolderRow[]>('/folders') });
 
 function useDebounced<T>(v: T, ms: number) {
   const [d, setD] = useState(v);
@@ -47,11 +42,11 @@ function FolderTree({ folders, selected, onManage }: { folders: FolderRow[]; sel
     for (const f of folders) (m.get(f.parentId) ?? m.set(f.parentId, []).get(f.parentId)!).push(f);
     return m;
   }, [folders]);
-  // Expand ancestors of the selected folder.
+  // Expand the selected folder (to show its subfolders) and its ancestors.
   useEffect(() => {
     if (!selected) return;
     const byId = new Map(folders.map((f) => [f.id, f]));
-    const next: Record<string, boolean> = {};
+    const next: Record<string, boolean> = { [selected]: true };
     let cur = byId.get(selected)?.parentId;
     while (cur) {
       next[cur] = true;
@@ -71,7 +66,7 @@ function FolderTree({ folders, selected, onManage }: { folders: FolderRow[]; sel
               {isOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </button>
             <Link to={`/folders/${f.id}`} className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5">
-              {selected === f.id ? <FolderOpen className="h-4 w-4 shrink-0" /> : <Folder className="h-4 w-4 shrink-0 text-slate-400" />}
+              <FolderIcon folder={f} size={16} />
               <span className="truncate">{f.name}</span>
             </Link>
             {f.level === 'manage' && (
@@ -201,8 +196,8 @@ export function LibraryPage() {
       </div>
 
       <NewWayDialog open={newWay} onClose={() => setNewWay(false)} folders={folders.data ?? []} defaultFolder={folderId} />
-      <NewFolderDialog open={newFolder} onClose={() => setNewFolder(false)} parentId={folder?.level === 'manage' ? folderId : undefined} />
-      {manage && <ManageFolderDialog folder={manage} onClose={() => setManage(null)} />}
+      {newFolder && <FolderSettingsDialog parentId={folder?.level === 'manage' ? folderId : undefined} onClose={() => setNewFolder(false)} onCreated={(id) => nav(`/folders/${id}`)} />}
+      {manage && <FolderSettingsDialog folder={manage} onClose={() => setManage(null)} />}
       <ImportDialog open={importing} onClose={() => setImporting(false)} folders={folders.data ?? []} defaultFolder={folderId} />
     </div>
   );
@@ -308,170 +303,6 @@ function NewWayDialog({ open, onClose, folders, defaultFolder }: { open: boolean
         <Input value={f.tags} onChange={(e) => setF({ ...f, tags: e.target.value })} placeholder="vpn, network" />
       </Field>
       <ErrorBox error={error} />
-    </Modal>
-  );
-}
-
-function NewFolderDialog({ open, onClose, parentId }: { open: boolean; onClose: () => void; parentId?: string }) {
-  const qc = useQueryClient();
-  const nav = useNavigate();
-  const [name, setName] = useState('');
-  const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    if (open) setName('');
-  }, [open]);
-  const submit = async () => {
-    try {
-      const f = await post<{ id: string }>('/folders', { name, parentId: parentId ?? null });
-      await qc.invalidateQueries({ queryKey: ['folders'] });
-      onClose();
-      nav(`/folders/${f.id}`);
-    } catch (e) {
-      setError(e);
-    }
-  };
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={parentId ? 'New subfolder' : 'New folder'}
-      footer={
-        <Button onClick={submit} disabled={!name.trim()}>
-          Create
-        </Button>
-      }
-    >
-      <Field label="Name">
-        <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus onKeyDown={(e) => e.key === 'Enter' && name.trim() && submit()} />
-      </Field>
-      <ErrorBox error={error} />
-    </Modal>
-  );
-}
-
-interface Perm {
-  principalType: 'user' | 'group' | 'everyone';
-  principalId: string;
-  level: 'view' | 'edit' | 'manage';
-}
-
-function ManageFolderDialog({ folder, onClose }: { folder: FolderRow; onClose: () => void }) {
-  const qc = useQueryClient();
-  const nav = useNavigate();
-  const toast = useToast();
-  const dir = useQuery({ queryKey: ['directory'], queryFn: () => get<{ users: { id: string; name: string; email: string }[]; groups: { id: string; name: string }[] }>('/users/directory') });
-  const perms = useQuery({ queryKey: ['folder-perms', folder.id], queryFn: () => get<{ inheritPermissions: boolean; permissions: Perm[] }>(`/folders/${folder.id}/permissions`) });
-  const [name, setName] = useState(folder.name);
-  const [inherit, setInherit] = useState(true);
-  const [list, setList] = useState<Perm[]>([]);
-  const [error, setError] = useState<unknown>(null);
-  const loaded = useRef(false);
-  useEffect(() => {
-    if (perms.data && !loaded.current) {
-      loaded.current = true;
-      setInherit(perms.data.inheritPermissions);
-      setList(perms.data.permissions.map((p) => ({ principalType: p.principalType, principalId: p.principalId, level: p.level })));
-    }
-  }, [perms.data]);
-
-  const save = async () => {
-    setError(null);
-    try {
-      if (name.trim() !== folder.name) await patch(`/folders/${folder.id}`, { name: name.trim() });
-      const r = await put<{ warning?: string }>(`/folders/${folder.id}/permissions`, { inheritPermissions: inherit, permissions: list.filter((p) => p.principalType === 'everyone' || p.principalId) });
-      if (r.warning) toast(r.warning);
-      await qc.invalidateQueries();
-      onClose();
-    } catch (e) {
-      setError(e);
-    }
-  };
-  const remove = async () => {
-    if (!confirm(`Delete folder “${folder.name}”? It must be empty.`)) return;
-    try {
-      await del(`/folders/${folder.id}`);
-      await qc.invalidateQueries({ queryKey: ['folders'] });
-      onClose();
-      nav('/');
-    } catch (e) {
-      setError(e);
-    }
-  };
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title={`Folder: ${folder.name}`}
-      wide
-      footer={
-        <>
-          <Button variant="danger" className="mr-auto" onClick={remove}>
-            <Trash2 className="h-4 w-4" /> Delete
-          </Button>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button onClick={save}>Save</Button>
-        </>
-      }
-    >
-      <Field label="Name">
-        <Input value={name} onChange={(e) => setName(e.target.value)} />
-      </Field>
-      <div className="mb-2 mt-4 text-sm font-semibold">Permissions</div>
-      <label className="mb-3 flex items-start gap-2 text-sm">
-        <input type="checkbox" className="mt-0.5" checked={inherit} onChange={(e) => setInherit(e.target.checked)} />
-        <span>
-          Inherit permissions from the parent folder
-          <span className="block text-xs text-slate-500">
-            {inherit ? 'Grants below are added to inherited ones. By default everyone can view and authors can edit.' : 'Only the grants below apply (admins always have access).'}
-          </span>
-        </span>
-      </label>
-      <div className="space-y-2">
-        {list.map((p, i) => (
-          <div key={i} className="flex gap-2">
-            <Select
-              className="w-36"
-              value={p.principalType}
-              onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, principalType: e.target.value as Perm['principalType'], principalId: '' } : x)))}
-            >
-              <option value="everyone">Everyone</option>
-              <option value="user">User</option>
-              <option value="group">Group</option>
-            </Select>
-            {p.principalType !== 'everyone' ? (
-              <Select className="flex-1" value={p.principalId} onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, principalId: e.target.value } : x)))}>
-                <option value="">Choose…</option>
-                {(p.principalType === 'user' ? dir.data?.users : dir.data?.groups)?.map((x: any) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name}
-                    {x.email ? ` (${x.email})` : ''}
-                  </option>
-                ))}
-              </Select>
-            ) : (
-              <div className="flex-1" />
-            )}
-            <Select className="w-28" value={p.level} onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, level: e.target.value as Perm['level'] } : x)))}>
-              <option value="view">View</option>
-              <option value="edit">Edit</option>
-              <option value="manage">Manage</option>
-            </Select>
-            <Button variant="ghost" size="icon" onClick={() => setList(list.filter((_, j) => j !== i))} aria-label="Remove">
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
-        ))}
-      </div>
-      <Button variant="outline" size="sm" className="mt-2" onClick={() => setList([...list, { principalType: 'group', principalId: '', level: 'view' }])}>
-        <Plus className="h-3.5 w-3.5" /> Add grant
-      </Button>
-      <p className="mt-3 text-xs text-slate-500">Edit and manage only take effect for users with the Author role. Followers are limited to viewing published Ways.</p>
-      <div className="mt-3">
-        <ErrorBox error={error} />
-      </div>
     </Modal>
   );
 }

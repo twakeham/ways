@@ -6,6 +6,8 @@ import {
   createSession,
   destroySession,
   hashPassword,
+  isAdmin,
+  isAuthor,
   randomToken,
   requireUser,
   sha256,
@@ -14,6 +16,7 @@ import {
 } from '../lib/auth';
 import { badRequest, conflict, unauthorized } from '../lib/errors';
 import { audit, sendMail } from '../lib/events';
+import { atLeast, folderAccess } from '../lib/permissions';
 import { parse } from '../lib/validate';
 
 const email = z.string().trim().toLowerCase().email();
@@ -57,7 +60,19 @@ export async function authRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.get('/auth/me', async (req) => ({ user: req.user }));
+  app.get('/auth/me', async (req) => {
+    if (!req.user) return { user: null };
+    // Editing and folder administration come from folder permissions as well as roles.
+    const { levels, archived } = await folderAccess(req.user);
+    const usable = [...levels].filter(([id]) => !archived.has(id)).map(([, l]) => l);
+    return {
+      user: {
+        ...req.user,
+        canAuthor: isAuthor(req.user) || usable.some((l) => atLeast(l, 'edit')),
+        canManageFolders: isAdmin(req.user) || [...levels.values()].some((l) => atLeast(l, 'manage')),
+      },
+    };
+  });
 
   app.patch('/auth/me', async (req) => {
     const u = requireUser(req);

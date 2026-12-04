@@ -21,6 +21,7 @@ model User {
   resetTokens   PasswordResetToken[]
   groups        UserGroupMember[]
   ownedWays     Way[]                @relation("WayOwner")
+  ownedFolders  Folder[]             @relation("FolderOwner")
   runs          Run[]
   notifications Notification[]
 }
@@ -60,15 +61,26 @@ model UserGroupMember {
 }
 
 model Folder {
-  id                 String             @id @default(cuid())
-  parentId           String?
-  parent             Folder?            @relation("FolderTree", fields: [parentId], references: [id], onDelete: Restrict)
-  children           Folder[]           @relation("FolderTree")
-  name               String
-  inheritPermissions Boolean            @default(true)
-  createdAt          DateTime           @default(now())
-  permissions        FolderPermission[]
-  ways               Way[]
+  id                   String             @id @default(cuid())
+  parentId             String?
+  parent               Folder?            @relation("FolderTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children             Folder[]           @relation("FolderTree")
+  name                 String
+  description          String             @default("")
+  ownerId              String?
+  owner                User?              @relation("FolderOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  /// System asset (Asset.wayId = null) used as the folder's square icon.
+  iconAssetId          String?
+  /// Position among siblings (ascending), then name.
+  sortOrder            Int                @default(0)
+  /// Archived folders, their subfolders and their Ways are hidden; restorable.
+  archivedAt           DateTime?
+  /// Default periodic-review interval for Ways in this folder: null = inherit from parent, 0 = none.
+  reviewIntervalMonths Int?
+  inheritPermissions   Boolean            @default(true)
+  createdAt            DateTime           @default(now())
+  permissions          FolderPermission[]
+  ways                 Way[]
 }
 
 model FolderPermission {

@@ -21,11 +21,11 @@ const assetOut = (a: { id: string; filename: string; mimeType: string; size: num
   url: `/api/v1/assets/${a.id}`,
 });
 
-async function receiveFile(req: any, wayId: string | null, userId: string, imagesOnly = false) {
+export async function receiveFile(req: any, wayId: string | null, userId: string, imagesOnly = false, what = 'Logo') {
   const file = await req.file({ limits: { fileSize: env.maxUploadBytes } });
   if (!file) throw badRequest('No file uploaded');
   const mimeType: string = file.mimetype || 'application/octet-stream';
-  if (imagesOnly && !/^image\/(png|jpeg|gif|webp)$/.test(mimeType)) throw badRequest('Logo must be a PNG, JPEG, GIF or WebP image');
+  if (imagesOnly && !/^image\/(png|jpeg|gif|webp)$/.test(mimeType)) throw badRequest(`${what} must be a PNG, JPEG, GIF or WebP image`);
   const filename = String(file.filename || 'file').replace(/[\\/\r\n"]/g, '_').slice(0, 200);
   const key = `${wayId ?? '_system'}/${crypto.randomUUID()}`;
   const buf: Buffer = await file.toBuffer();
@@ -63,8 +63,13 @@ export async function assetRoutes(app: FastifyInstance) {
     const asset = await prisma.asset.findUnique({ where: { id } });
     if (!asset) throw notFound();
     if (!asset.wayId) {
+      // System assets: the app logo is public; folder icons are visible to any signed-in user.
       const settings = await prisma.settings.findUnique({ where: { id: 1 } });
-      if (settings?.logoAssetId !== asset.id) requireAdmin(req);
+      if (settings?.logoAssetId !== asset.id) {
+        const isFolderIcon = await prisma.folder.count({ where: { iconAssetId: asset.id } });
+        if (isFolderIcon) requireUser(req);
+        else requireAdmin(req);
+      }
       return sendAsset(reply, asset, download);
     }
     const user = requireUser(req);

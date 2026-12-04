@@ -11,6 +11,10 @@ export interface Me {
   roles: Role[];
   groupIds: string[];
   theme: 'system' | 'light' | 'dark';
+  /** Can create/edit Ways in at least one folder (Author role, or a folder grant). */
+  canAuthor?: boolean;
+  /** Owns or manages at least one folder (or is an admin). */
+  canManageFolders?: boolean;
 }
 
 export interface PublicSettings {
@@ -25,8 +29,10 @@ interface Session {
   settings: PublicSettings;
   refresh: () => Promise<void>;
   isAdmin: boolean;
+  /** Can create/edit Ways somewhere — via the Author role or a folder grant. */
   isAuthor: boolean;
   isApprover: boolean;
+  canManageFolders: boolean;
 }
 
 const Ctx = createContext<Session>(null as any);
@@ -74,8 +80,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           await qc.invalidateQueries();
         },
         isAdmin,
-        isAuthor: isAdmin || roles.includes('author'),
+        isAuthor: isAdmin || roles.includes('author') || !!user?.canAuthor,
         isApprover: isAdmin || roles.includes('approver'),
+        canManageFolders: isAdmin || !!user?.canManageFolders,
       }}
     >
       {children}

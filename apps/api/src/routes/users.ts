@@ -2,9 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ROLES } from '@ways/schema';
 import { prisma } from '../db';
-import { hashPassword, requireAdmin, requireAuthor, validatePasswordStrength } from '../lib/auth';
-import { badRequest, notFound } from '../lib/errors';
+import { hashPassword, isAuthor, requireAdmin, requireUser, validatePasswordStrength } from '../lib/auth';
+import { badRequest, forbidden, notFound } from '../lib/errors';
 import { audit, sendMail } from '../lib/events';
+import { folderLevels } from '../lib/permissions';
 import { parse } from '../lib/validate';
 import { createResetLink } from './auth';
 
@@ -24,7 +25,12 @@ export async function userRoutes(app: FastifyInstance) {
 
   /** Minimal directory for permission pickers. */
   app.get('/users/directory', async (req) => {
-    requireAuthor(req);
+    const user = requireUser(req);
+    // Needed by anyone who can author or administer folders (owner/permission pickers).
+    if (!isAuthor(user)) {
+      const levels = await folderLevels(user);
+      if (![...levels.values()].some((l) => l === 'edit' || l === 'manage')) throw forbidden();
+    }
     const [users, groups] = await Promise.all([
       prisma.user.findMany({ where: { disabledAt: null }, select: { id: true, name: true, email: true }, orderBy: { name: 'asc' } }),
       prisma.userGroup.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }),

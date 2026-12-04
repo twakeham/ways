@@ -4,10 +4,10 @@ import { z } from 'zod';
 import { emptyGraph, flowGraphSchema, type FlowGraph } from '@ways/schema';
 import { exportMermaid, graphAssetIds, graphToText, importMermaid, validateGraph } from '@ways/engine';
 import { prisma } from '../db';
-import { type AuthUser, isAdmin, requireAuthor, requireUser } from '../lib/auth';
+import { type AuthUser, isAdmin, requireUser } from '../lib/auth';
 import { conflict, forbidden, notFound } from '../lib/errors';
 import { audit, notify } from '../lib/events';
-import { atLeast, canViewWay, folderLevels, loadWay, requireFolder } from '../lib/permissions';
+import { atLeast, canViewWay, folderAccess, loadWay, requireFolder } from '../lib/permissions';
 import { storage } from '../lib/storage';
 import { parse } from '../lib/validate';
 
@@ -33,7 +33,7 @@ export async function refreshSearchText(wayId: string) {
 }
 
 async function listWays(user: AuthUser, q: { folderId?: string; tag?: string; q?: string; includeArchived?: boolean }) {
-  const levels = await folderLevels(user);
+  const { levels, archived } = await folderAccess(user);
   let ids: string[] | undefined;
   const snippets = new Map<string, string>();
   if (q.q?.trim()) {
@@ -66,6 +66,8 @@ async function listWays(user: AuthUser, q: { folderId?: string; tag?: string; q?
   });
   const out = ways
     .filter((w) => canViewWay(levels.get(w.folderId) ?? null, w))
+    // Ways in archived folders are hidden (managers see them only when asking for archived items).
+    .filter((w) => !archived.has(w.folderId) || (q.includeArchived && atLeast(levels.get(w.folderId) ?? null, 'manage')))
     .map((w) => {
       const level = levels.get(w.folderId)!;
       const canEdit = atLeast(level, 'edit');
@@ -108,7 +110,7 @@ export async function wayRoutes(app: FastifyInstance) {
   });
 
   app.post('/ways', async (req) => {
-    const user = requireAuthor(req);
+    const user = requireUser(req);
     const body = parse(
       z.object({ folderId: z.string(), title: z.string().trim().min(1).max(200), description: z.string().max(2000).default(''), tags: z.array(z.string()).default([]) }),
       req.body,
@@ -359,7 +361,7 @@ export async function wayRoutes(app: FastifyInstance) {
   });
 
   app.post('/ways/import/bundle', { bodyLimit: 500 * 1024 * 1024 }, async (req) => {
-    const user = requireAuthor(req);
+    const user = requireUser(req);
     const body = parse(
       z.object({
         folderId: z.string(),

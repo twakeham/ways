@@ -80,20 +80,61 @@ test.describe.serial('Phase 1 journeys', () => {
       await expect(page.getByRole('cell', { name: USERS[who].email })).toBeVisible();
     }
 
-    await page.getByRole('link', { name: 'Library' }).click();
+    await page.getByRole('link', { name: 'Folders' }).click();
     for (const name of ['IT', 'HR']) {
       await page.getByRole('button', { name: 'New folder' }).click();
       await page.getByRole('dialog').getByLabel('Name').fill(name);
       await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
-      await expect(page.getByRole('heading', { name })).toBeVisible();
-      await page.getByRole('link', { name: 'All Ways' }).click();
+      await expect(page.getByTestId(`folder-row-${name}`)).toBeVisible();
     }
     // Restrict HR to admins only.
-    await page.getByRole('link', { name: 'HR' }).hover();
-    await page.getByRole('button', { name: 'Manage HR' }).click();
-    await page.getByRole('dialog').getByRole('checkbox', { name: /Inherit permissions/ }).uncheck();
+    await page.getByTestId('folder-row-HR').hover();
+    await page.getByRole('button', { name: 'Settings for HR' }).click();
+    await page.getByRole('dialog').getByRole('checkbox', { name: /Inherit from the parent folder/ }).uncheck();
     await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click();
     await expect(page.getByRole('dialog')).toBeHidden();
+  });
+
+  test('admin organises folders: nests by dragging, sets an icon, and lets everyone create Ways', async ({ browser }) => {
+    const page = await signIn(browser, 'admin');
+    await page.goto('/admin/folders');
+    await page.getByRole('button', { name: 'New folder' }).click();
+    await page.getByRole('dialog').getByLabel('Name').fill('Projects');
+    await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
+    const projects = page.getByTestId('folder-row-Projects');
+    await expect(projects).toBeVisible();
+
+    // Drag Projects onto the middle of IT to nest it there.
+    await projects.dragTo(page.getByTestId('folder-row-IT'));
+    await expect(page.getByText('Folder moved')).toBeVisible();
+    const itBox = (await page.getByTestId('folder-row-IT').boundingBox())!;
+    const projBox = (await projects.boundingBox())!;
+    expect(projBox.y).toBeGreaterThan(itBox.y);
+    expect(projBox.x + 1).toBeGreaterThanOrEqual(itBox.x);
+    const padding = async (l: typeof projects) => parseFloat(await l.evaluate((el) => getComputedStyle(el).paddingLeft));
+    expect(await padding(projects)).toBeGreaterThan(await padding(page.getByTestId('folder-row-IT')));
+
+    // Icon and "Create & edit" for everyone.
+    await projects.hover();
+    await page.getByRole('button', { name: 'Settings for Projects' }).click();
+    const dialog = page.getByRole('dialog');
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005ff02fe5b3e95e60000000049454e44ae426082', 'hex');
+    await dialog.getByLabel('Icon file').setInputFiles({ name: 'projects.png', mimeType: 'image/png', buffer: png });
+    await expect(dialog.getByRole('button', { name: 'Remove icon' })).toBeVisible();
+    await dialog.getByLabel('Add to Create & edit').selectOption({ label: 'Everyone' });
+    await expect(dialog.getByRole('button', { name: 'Remove Everyone from Create & edit' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(projects.locator('img')).toBeVisible();
+
+    // A follower (no Author role) can now create a Way in Projects.
+    const follower = await signIn(browser, 'follower');
+    await follower.getByRole('link', { name: 'IT', exact: true }).click();
+    await follower.getByRole('link', { name: 'Projects' }).click();
+    await follower.getByRole('button', { name: 'New Way' }).click();
+    await follower.getByRole('dialog').getByLabel('Title').fill('Kick-off checklist');
+    await follower.getByRole('dialog').getByRole('button', { name: 'Create' }).click();
+    await expect(follower).toHaveURL(/\/w\/.+\/edit/);
   });
 
   test('author builds a Way from Mermaid, adds content and submits it', async ({ browser }) => {

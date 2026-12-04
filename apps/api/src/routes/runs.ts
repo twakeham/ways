@@ -39,7 +39,8 @@ export async function runRoutes(app: FastifyInstance) {
   app.post('/ways/:id/runs', async (req) => {
     const user = requireUser(req);
     const { id } = req.params as { id: string };
-    const { way } = await loadWay(user, id);
+    const { way, folderArchived } = await loadWay(user, id);
+    if (folderArchived) throw badRequest('This Way is in an archived folder');
     if (way.status !== 'active' || !way.latestVersion) throw badRequest('This Way has not been published');
     const body = parse(z.object({ prefillFromRunId: z.string().optional() }), req.body ?? {});
     const version = await prisma.version.findUniqueOrThrow({ where: { wayId_number: { wayId: id, number: way.latestVersion } } });
