@@ -153,7 +153,7 @@ describe('computeLayout', () => {
     }
   });
 
-  it('never overlaps connection labels', async () => {
+  it('never overlaps connection labels or leaves small sideways jogs in lines', async () => {
     // Two check decisions inside a group each send a "Yes" to one step and a "No" to one end.
     const g = graph(
       [
@@ -191,6 +191,14 @@ describe('computeLayout', () => {
         const [p, q] = [labels[i], labels[j]];
         expect(p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h).toBe(false);
       }
+    // A short horizontal step between two vertical runs renders as an S-bend.
+    for (const r of l.edges.values()) {
+      const p = r.points;
+      for (let i = 1; i + 2 < p.length; i++) {
+        const small = p[i - 1].x === p[i].x && p[i].y === p[i + 1].y && p[i + 1].x === p[i + 2].x && Math.abs(p[i + 1].x - p[i].x) < 16;
+        expect(small).toBe(false);
+      }
+    }
   });
   describe('collapsed group bundling', () => {
     // A decision inside a collapsed group with three options: two lead to x, one to y.

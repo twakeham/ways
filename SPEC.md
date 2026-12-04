@@ -65,7 +65,7 @@ Any visitable node (Start, End, Step, Decision, Input) may contain **content blo
 
 - `source`, `target`, optional `label`, optional `condition` (automatic decisions), optional `isDefault`.
 - Rendered with label on the edge in the chart; label is used as the decision button text.
-- Edge styling: in auto layout, connectors follow the layout engine's orthogonal routes (rounded corners) with labels sitting on the line (space is reserved for each label, so labels never overlap); in manual layout, smooth-step routing. Taken path rendered bold in the runner.
+- Edge styling: in auto layout, connectors follow the layout engine's orthogonal routes (rounded corners) with labels sitting on the line (space is reserved for each label, so labels never overlap), and tiny sideways steps the router leaves in otherwise straight lines are straightened out; in manual layout, smooth-step routing. Taken path rendered bold in the runner.
 
 ### 5.6 Layout
 

@@ -253,11 +253,77 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
     }
     for (const c of n.children ?? []) {
       nodes.set(c.id, { x: Math.round(c.x ?? 0), y: Math.round(c.y ?? 0), w: Math.round(c.width ?? 0), h: Math.round(c.height ?? 0) });
+      if (!c.children?.length) absLeaves.push({ x: ox + (c.x ?? 0), y: oy + (c.y ?? 0), w: c.width ?? 0, h: c.height ?? 0 });
       collect(c, ox + (c.x ?? 0), oy + (c.y ?? 0));
     }
   };
+  const absLeaves: Box[] = [];
   collect(result, 0, 0);
+  removeSmallJogs(routes, absLeaves);
   return { nodes, edges: routes };
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+type Pt = { x: number; y: number };
+
+/** Horizontal jogs narrower than this between two vertical runs are straightened out. */
+const MAX_JOG = 16;
+/** Minimum gap kept between a straightened run and other lines. */
+const LINE_CLEARANCE = 6;
+
+/**
+ * ELK sometimes leaves a tiny sideways step in an otherwise straight vertical line (typically where it
+ * crosses a group boundary), which the rounded corners turn into an S-bend. Slide one of the two
+ * vertical runs across to line up with the other, when that end isn't attached to a socket and the
+ * moved run stays clear of nodes and other lines.
+ */
+function removeSmallJogs(routes: Map<string, EdgeRoute>, leaves: Box[]) {
+  const visible = [...routes.values()].filter((r) => !r.hidden && r.points.length >= 4);
+  const verticals = (except: EdgeRoute) =>
+    visible.flatMap((r) => (r === except ? [] : r.points.slice(1).flatMap((b, i) => (r.points[i].x === b.x ? [{ x: b.x, y1: Math.min(r.points[i].y, b.y), y2: Math.max(r.points[i].y, b.y) }] : []))));
+  const clear = (r: EdgeRoute, x: number, y1: number, y2: number) => {
+    const lo = Math.min(y1, y2);
+    const hi = Math.max(y1, y2);
+    // Nodes: the run may only touch nodes at its own ends (sockets), so shrink by a pixel.
+    if (leaves.some((b) => x > b.x && x < b.x + b.w && lo + 1 < b.y + b.h && hi - 1 > b.y)) return false;
+    return !verticals(r).some((v) => Math.abs(v.x - x) < LINE_CLEARANCE && v.y1 < hi && v.y2 > lo);
+  };
+
+  for (const r of visible) {
+    let changed = true;
+    while (changed) {
+      changed = false;
+      const p = r.points;
+      for (let i = 1; i + 2 < p.length; i++) {
+        const [a, b, c, d] = [p[i - 1], p[i], p[i + 1], p[i + 2]];
+        const jog = Math.abs(c.x - b.x);
+        if (!(a.x === b.x && b.y === c.y && c.x === d.x && jog > 0 && jog < MAX_JOG)) continue;
+        // Prefer moving the lower run onto the upper one; never move a run attached to a socket.
+        const options: { run: [Pt, Pt]; to: number; endpoint: boolean }[] = [
+          { run: [c, d], to: b.x, endpoint: i + 2 === p.length - 1 },
+          { run: [a, b], to: c.x, endpoint: i - 1 === 0 },
+        ];
+        const pick = options.find((o) => !o.endpoint && clear(r, o.to, o.run[0].y, o.run[1].y));
+        if (!pick) continue;
+        const from = pick.run[0].x;
+        if (r.label && Math.abs(r.label.x + r.label.w / 2 - from) < 1) {
+          const cy = r.label.y + r.label.h / 2;
+          if (cy >= Math.min(pick.run[0].y, pick.run[1].y) && cy <= Math.max(pick.run[0].y, pick.run[1].y)) r.label.x += pick.to - from;
+        }
+        pick.run[0].x = pick.to;
+        pick.run[1].x = pick.to;
+        // Drop the now zero-length jog and any collinear points.
+        r.points = p.filter((q, k) => {
+          const prev = p[k - 1];
+          const next = p[k + 1];
+          if (prev && q.x === prev.x && q.y === prev.y) return false;
+          return !(prev && next && ((prev.x === q.x && q.x === next.x) || (prev.y === q.y && q.y === next.y)));
+        });
+        changed = true;
+        break;
+      }
+    }
+  }
 }
 
 /** Applies a layout's positions (and group sizes) to the graph, e.g. when switching to manual layout. */
