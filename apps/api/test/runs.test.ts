@@ -24,6 +24,17 @@ describe('runs', () => {
     return r.data.id as string;
   }
 
+  it("applies the Way's layout mode to published versions and runs immediately (not versioned)", async () => {
+    const id = await start();
+    expect((await follower.get(`/runs/${id}`)).data.graph.layout.mode).toBe('auto');
+    expect((await follower.patch(`/ways/${wayId}`, { layoutMode: 'manual' })).status).toBe(403);
+    await author.patch(`/ways/${wayId}`, { layoutMode: 'manual' });
+    expect((await follower.get(`/runs/${id}`)).data.graph.layout.mode).toBe('manual');
+    expect((await follower.get(`/ways/${wayId}/versions/1`)).data.graph.layout.mode).toBe('manual');
+    expect((await follower.get(`/ways/${wayId}`)).data).toMatchObject({ layoutMode: 'manual', latestVersion: 1 });
+    await author.patch(`/ways/${wayId}`, { layoutMode: 'auto' });
+  });
+
   it('enforces required inputs and checklists, and routes automatic decisions', async () => {
     const id = await start();
     expect((await follower.post(`/runs/${id}/advance`)).data.state.path).toEqual(['start', 'ask']);

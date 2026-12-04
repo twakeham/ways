@@ -11,6 +11,7 @@ import { folderMap, RESPONSIBLE_TYPES, responsibleName, responsibleUserIds, revi
 import { approveReview, DIRECT_COMMENT, hasChanges } from './reviews';
 import { atLeast, canViewWay, folderAccess, loadWay, requireFolder } from '../lib/permissions';
 import { assertNameFree, folderPaths, loadFolderPaths, rememberPath, resolvePath, wayPath } from '../lib/paths';
+import { withLayoutMode } from '../lib/graph';
 import { storage } from '../lib/storage';
 import { parse } from '../lib/validate';
 
@@ -181,6 +182,7 @@ export async function wayRoutes(app: FastifyInstance) {
       description: way.description,
       folderId: way.folderId,
       path: wayPath(folderPaths(folders.values()), way),
+      layoutMode: way.layoutMode,
       status: way.status,
       latestVersion: way.latestVersion,
       ownerId: way.ownerId,
@@ -226,6 +228,7 @@ export async function wayRoutes(app: FastifyInstance) {
         tags: z.array(z.string()).optional(),
         folderId: z.string().optional(),
         ownerId: z.string().optional(),
+        layoutMode: z.enum(['auto', 'manual']).optional(),
       }),
       req.body,
     );
@@ -234,7 +237,7 @@ export async function wayRoutes(app: FastifyInstance) {
     const next = { folderId: body.folderId ?? way.folderId, title: body.title ?? way.title };
     const moved = next.folderId !== way.folderId || next.title !== way.title;
     if (moved) await assertNameFree(next.folderId, next.title, { wayId: id });
-    await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId, ownerId: body.ownerId } });
+    await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId, ownerId: body.ownerId, layoutMode: body.layoutMode } });
     if (moved) {
       const paths = await loadFolderPaths();
       await rememberPath('way', id, wayPath(paths, way), wayPath(paths, next));
@@ -405,10 +408,10 @@ export async function wayRoutes(app: FastifyInstance) {
   app.get('/ways/:id/versions/:number', async (req) => {
     const user = requireUser(req);
     const { id, number } = req.params as { id: string; number: string };
-    await loadWay(user, id);
+    const { way } = await loadWay(user, id);
     const v = await prisma.version.findUnique({ where: { wayId_number: { wayId: id, number: Number(number) } } });
     if (!v) throw notFound('Version not found');
-    return { number: v.number, title: v.title, graph: v.graph, publishedAt: v.publishedAt };
+    return { number: v.number, title: v.title, graph: withLayoutMode(v.graph as unknown as FlowGraph, way.layoutMode), publishedAt: v.publishedAt };
   });
 
   // ---------- Import / export ----------
@@ -482,7 +485,7 @@ export async function wayRoutes(app: FastifyInstance) {
     const title = body.title ?? body.bundle.way.title;
     await assertNameFree(body.folderId, title);
     const way = await prisma.way.create({
-      data: { folderId: body.folderId, title, description: body.bundle.way.description, ownerId: user.id },
+      data: { folderId: body.folderId, title, layoutMode: body.bundle.graph.layout?.mode === 'manual' ? 'manual' : 'auto', description: body.bundle.way.description, ownerId: user.id },
     });
     const idMap = new Map<string, string>();
     for (const a of body.bundle.assets) {

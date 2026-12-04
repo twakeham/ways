@@ -36,7 +36,7 @@ import {
 } from 'lucide-react';
 import type { FlowEdge, FlowGraph, FlowNode, NodeType, ValidationIssue } from '@ways/schema';
 import { hasErrors, isVisitable, validateGraph } from '@ways/engine';
-import { ApiError, del, errorMessage, get, post, put } from '../lib/api';
+import { ApiError, del, errorMessage, get, patch, post, put } from '../lib/api';
 import { useSession } from '../lib/session';
 import { cn } from '../lib/utils';
 import { Badge, Button, ErrorBox, Modal, PageLoading, Tabs, Textarea, useToast } from '../components/ui';
@@ -91,14 +91,26 @@ function Editor({ wayId }: { wayId: string }) {
   const inspector = useResizablePanel({ storageKey: 'ways-editor-inspector', initial: 400, min: 300, reserve: 420, side: 'right' });
   const [inspectorTab, setInspectorTab] = useState<'props' | 'style'>('props');
 
-  // Load draft once
+  // Load draft once. Layout mode is a Way setting (applies to the published Way immediately), so it wins over the draft's.
+  const serverMode = useRef<string | null>(null);
   useEffect(() => {
-    if (draft.data && !loaded.current) {
+    if (draft.data && way.data && !loaded.current) {
       loaded.current = true;
-      load(draft.data.graph);
-      if (draft.data.graph.layout?.mode === 'manual') setTimeout(() => rf.fitView({ padding: 0.2, maxZoom: 1 }), 50);
+      const mode = way.data.layoutMode ?? draft.data.graph.layout?.mode ?? 'auto';
+      serverMode.current = mode;
+      load({ ...draft.data.graph, layout: { ...(draft.data.graph.layout ?? {}), mode } });
+      if (mode === 'manual') setTimeout(() => rf.fitView({ padding: 0.2, maxZoom: 1 }), 50);
     }
-  }, [draft.data, load, rf]);
+  }, [draft.data, way.data, load, rf]);
+
+  // Save layout-mode changes (toggle, undo/redo) to the Way straight away — no review needed.
+  useEffect(() => {
+    if (!loaded.current || !editable || serverMode.current === null || layoutMode === serverMode.current) return;
+    serverMode.current = layoutMode;
+    patch(`/ways/${wayId}`, { layoutMode })
+      .then(() => qc.invalidateQueries({ queryKey: ['way', wayId] }))
+      .catch((e) => toast(`Couldn't save the layout mode: ${errorMessage(e)}`, 'error'));
+  }, [layoutMode, editable, wayId, qc, toast]);
 
   const acquire = useCallback(
     async (force = false) => {
@@ -109,7 +121,7 @@ function Editor({ wayId }: { wayId: string }) {
         if (force) {
           // Reload the latest saved draft after taking over.
           const d = await get<{ graph: FlowGraph }>(`/ways/${wayId}/draft`);
-          load(d.graph);
+          load({ ...d.graph, layout: { ...(d.graph.layout ?? {}), mode: useEditor.getState().layoutMode } });
         }
       } catch (e) {
         if (e instanceof ApiError && e.status === 409) {

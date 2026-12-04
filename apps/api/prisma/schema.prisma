@@ -114,6 +114,8 @@ model Way {
   lastApprovedAt        DateTime?
   /// Identifies the last reminder sent for the current review cycle (avoids duplicates).
   reviewReminderKey     String?
+  /// How the flowchart is laid out for everyone (auto | manual). Not versioned: changing it applies immediately.
+  layoutMode            String    @default("auto")
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

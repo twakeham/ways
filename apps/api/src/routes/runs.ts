@@ -8,12 +8,13 @@ import { type AuthUser, requireUser } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { audit } from '../lib/events';
 import { atLeast, loadWay } from '../lib/permissions';
+import { withLayoutMode } from '../lib/graph';
 import { parse } from '../lib/validate';
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 
 async function loadRun(user: AuthUser, id: string, write: boolean) {
-  const run = await prisma.run.findUnique({ where: { id }, include: { version: true, way: { select: { id: true, title: true, folderId: true, latestVersion: true, status: true } } } });
+  const run = await prisma.run.findUnique({ where: { id }, include: { version: true, way: { select: { id: true, title: true, folderId: true, latestVersion: true, status: true, layoutMode: true } } } });
   if (!run) throw notFound('Run not found');
   if (run.userId !== user.id) {
     if (write) throw forbidden();
@@ -126,7 +127,7 @@ export async function runRoutes(app: FastifyInstance) {
       completedAt: run.completedAt,
       userName: owner.name,
       isOwner: run.userId === user.id,
-      graph,
+      graph: withLayoutMode(graph, run.way.layoutMode),
       state,
       previousStep: previousStep(graph, state),
       context: context(owner, run),

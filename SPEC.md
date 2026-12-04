@@ -69,7 +69,7 @@ Any visitable node (Start, End, Step, Decision, Input) may contain **content blo
 
 ### 5.6 Layout
 
-Each Way has a **layout mode** (`graph.layout.mode`), switchable in the editor toolbar:
+Each Way has a **layout mode**, switchable in the editor toolbar. It is a **Way setting, not versioned**: switching it saves immediately (no review or publishing needed) and applies at once to every version of the Way wherever it's shown, including runs already in progress. Positions are still versioned with the graph, so *Manual* shows each version's saved positions.
 
 - **Auto (default)**: the chart is arranged automatically everywhere (editor, runner, review, version browser) and recomputed whenever the structure changes (nodes, connections, labels, grouping, collapse). Rules:
   - all nodes share one width; every node connects from its top-centre (in) and bottom-centre (out);
