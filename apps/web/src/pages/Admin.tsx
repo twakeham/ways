@@ -421,7 +421,7 @@ function SettingsPanel() {
         </div>
       </Field>
       <h2 className="mb-3 mt-6 font-semibold">Data retention</h2>
-      <Field label="Delete finished runs after (days)" hint="Leave blank to keep runs forever. Applies to completed and abandoned runs. Runs are marked abandoned after 30 days of inactivity.">
+      <Field label="Delete finished runs after (days)" hint="Leave blank to keep runs forever. Applies to completed and abandoned runs. Runs are marked abandoned after 7 days of inactivity.">
         <Input type="number" min={1} className="w-40" value={f.runRetentionDays} onChange={(e) => setF({ ...f, runRetentionDays: e.target.value })} placeholder="Forever" />
       </Field>
       <h2 className="mb-3 mt-6 font-semibold">Periodic review</h2>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, Download, Eye, FlaskConical, Lock, Pencil, Play, PlayCircle } from 'lucide-react';
+import { Archive, ArchiveRestore, Download, Eye, FlaskConical, Lock, Pencil, Play, PlayCircle, X } from 'lucide-react';
 import { CopyLinkMenu, wayCopyOptions } from '../components/CopyLinkMenu';
 import { get, post, del, errorMessage } from '../lib/api';
 import { formatDate, formatDay, timeAgo } from '../lib/utils';
@@ -23,6 +23,8 @@ export interface WayDetail {
   canEdit: boolean;
   review: WayReview;
   pendingSettingsReview: { id: string; settings: { reviewIntervalMonths: number | null; reviewResponsibleType: ResponsibleType; reviewResponsibleId: string | null } } | null;
+  layoutMode: 'auto' | 'manual';
+  allowResume: boolean;
   versions: { number: number; title: string; publishedAt: string; publishedByName: string; submittedByName: string; direct: boolean }[];
   draft?: { state: string; updatedAt: string; lock: { userId: string; userName: string } | null };
   pendingReview: { id: string } | null;
@@ -61,6 +63,16 @@ export function WayPage({ wayId: resolvedId }: { wayId?: string } = {}) {
     } catch (e) {
       toast(errorMessage(e), 'error');
       setStarting(false);
+    }
+  };
+
+  const abandon = async (r: { id: string; currentStepTitle: string }) => {
+    if (!confirm(`Remove this run (at “${r.currentStepTitle}”)? It will be marked abandoned and can’t be continued.`)) return;
+    try {
+      await post(`/runs/${r.id}/abandon`);
+      qc.invalidateQueries({ queryKey: ['runs'] });
+    } catch (e) {
+      toast(errorMessage(e), 'error');
     }
   };
 
@@ -110,18 +122,28 @@ export function WayPage({ wayId: resolvedId }: { wayId?: string } = {}) {
         </div>
       </div>
 
-      {inProgress.length > 0 && (
+      {way.allowResume && inProgress.length > 0 && (
         <Card className="mb-6 p-4">
           <h2 className="mb-2 text-sm font-semibold">Continue where you left off</h2>
           <div className="space-y-2">
             {inProgress.map((r) => (
-              <Link key={r.id} to={`/runs/${r.id}`} className="flex items-center gap-3 rounded-md border border-slate-200 px-3 py-2 text-sm hover:border-accent dark:border-slate-700">
-                <PlayCircle className="h-5 w-5 text-accent" />
-                <span className="flex-1">
-                  At <strong>{r.currentStepTitle}</strong> · v{r.version}
-                </span>
-                <span className="text-xs text-slate-500">{timeAgo(r.updatedAt)}</span>
-              </Link>
+              <div key={r.id} className="flex items-center rounded-md border border-slate-200 text-sm hover:border-accent dark:border-slate-700">
+                <Link to={`/runs/${r.id}`} className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2">
+                  <PlayCircle className="h-5 w-5 shrink-0 text-accent" />
+                  <span className="flex-1">
+                    At <strong>{r.currentStepTitle}</strong> · v{r.version}
+                  </span>
+                  <span className="text-xs text-slate-500">{timeAgo(r.updatedAt)}</span>
+                </Link>
+                <button
+                  className="mr-1 rounded p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  onClick={() => abandon(r)}
+                  title="Remove — I won’t continue this"
+                  aria-label={`Remove run at ${r.currentStepTitle}`}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             ))}
           </div>
         </Card>

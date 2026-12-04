@@ -33,6 +33,7 @@ interface DetailsWay {
   description: string;
   folderId: string;
   ownerId: string;
+  allowResume: boolean;
   tags: string[];
   review: WayReview;
   pendingSettingsReview: { id: string; settings: { reviewIntervalMonths: number | null; reviewResponsibleType: ResponsibleType; reviewResponsibleId: string | null } } | null;
@@ -59,8 +60,8 @@ export function WayDetailsPanel({ way }: { way: DetailsWay }) {
   const folders = useFolders();
   const dir = useDirectory();
   const initial = useMemo(
-    () => ({ title: way.title, description: way.description, folderId: way.folderId, tags: way.tags.join(', '), ownerId: way.ownerId }),
-    [way.title, way.description, way.folderId, way.tags, way.ownerId],
+    () => ({ title: way.title, description: way.description, folderId: way.folderId, tags: way.tags.join(', '), ownerId: way.ownerId, allowResume: way.allowResume }),
+    [way.title, way.description, way.folderId, way.tags, way.ownerId, way.allowResume],
   );
   const [f, setF] = useState(initial);
   useEffect(() => setF(initial), [initial]);
@@ -120,6 +121,13 @@ export function WayDetailsPanel({ way }: { way: DetailsWay }) {
         <Field label="Tags" hint="Comma separated">
           <Input value={f.tags} onChange={(e) => setF({ ...f, tags: e.target.value })} />
         </Field>
+        <label className="mb-3 flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-0.5" checked={f.allowResume} onChange={(e) => setF({ ...f, allowResume: e.target.checked })} />
+          <span>
+            Allow resuming runs
+            <span className="block text-xs text-slate-500">Show “Continue where you left off” on the Way page. When off, Start always begins a fresh run.</span>
+          </span>
+        </label>
         <div className="flex items-center gap-2">
           <Button onClick={save} disabled={!dirty || !f.title.trim()} loading={busy}>
             Save details

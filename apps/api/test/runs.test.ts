@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { adminClient, Client, createWay, publish, sampleGraph, unique, userClient } from './helpers';
+import { runMaintenance } from '../src/jobs';
+import { adminClient, Client, createWay, prisma, publish, sampleGraph, unique, userClient } from './helpers';
 
 describe('runs', () => {
   let admin: Client;
@@ -130,5 +131,25 @@ describe('runs', () => {
     expect(mine.data.find((r: any) => r.id === id)).toMatchObject({ currentStepTitle: expect.any(String), status: 'in_progress' });
     await follower.post(`/runs/${id}/abandon`);
     expect((await follower.get(`/runs/${id}`)).data.status).toBe('abandoned');
+    // Someone else can't abandon my run.
+    const mine2 = await start();
+    expect((await other.post(`/runs/${mine2}/abandon`)).status).toBe(403);
+  });
+
+  it('marks runs inactive for over a week as abandoned', async () => {
+    const [stale, fresh] = [await start(), await start()];
+    const DAY = 86_400_000;
+    await prisma.run.update({ where: { id: stale }, data: { updatedAt: new Date(Date.now() - 8 * DAY) } });
+    await prisma.run.update({ where: { id: fresh }, data: { updatedAt: new Date(Date.now() - 6 * DAY) } });
+    await runMaintenance(() => {});
+    expect((await follower.get(`/runs/${stale}`)).data.status).toBe('abandoned');
+    expect((await follower.get(`/runs/${fresh}`)).data.status).toBe('in_progress');
+  });
+
+  it('lets editors turn "Continue where you left off" on for a Way (off by default)', async () => {
+    expect((await follower.get(`/ways/${wayId}`)).data.allowResume).toBe(false);
+    expect((await follower.patch(`/ways/${wayId}`, { allowResume: true })).status).toBe(403);
+    await author.patch(`/ways/${wayId}`, { allowResume: true });
+    expect((await follower.get(`/ways/${wayId}`)).data.allowResume).toBe(true);
   });
 });

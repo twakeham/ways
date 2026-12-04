@@ -7,7 +7,7 @@ import { folderMap, responsibleUserIds, reviewLeadDays, reviewSchedule } from '.
 import { deleteAsset } from './routes/assets';
 
 const DAY = 86400_000;
-export const ABANDON_AFTER_DAYS = 30;
+export const ABANDON_AFTER_DAYS = 7;
 export const ORPHAN_ASSET_DAYS = 7;
 
 /** Marks stale runs abandoned, applies run retention, and purges unreferenced draft assets. */

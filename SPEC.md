@@ -240,7 +240,7 @@ Published Ways can require periodic re-approval.
 
 - Starting a Way creates a **Run** pinned to the latest published Version.
 - Every transition is persisted (`RunEvent`); input values and checklist state saved on change (debounced).
-- **Resume**: "My runs" lists in-progress runs; deep link resumes the most recent in-progress run or offers to start new.
+- **Resume**: "My runs" lists in-progress runs. Each Way has an **Allow resuming runs** detail (default **off**, saved immediately, no review): when on, the Way page shows **Continue where you left off** with the user's unfinished runs, each with a ✕ to **remove** it (after confirming, the run is marked *abandoned* — it leaves the list and *My runs › In progress* but stays in run history). When off, the list is hidden and **Start** always begins a fresh run.
 - Automatic decisions resolve instantly and are shown in the path (with the rule that matched, for transparency).
 - Reaching an End node completes the run with its outcome. Completed runs are read-only; **Run again** starts a new run (optional prefill of matching inputs).
 - On back-navigation, entered values are kept and automatic decisions are re-evaluated (§16).
@@ -254,7 +254,7 @@ Published Ways can require periodic re-approval.
   - Starts, completions, completion rate, median duration.
   - **Drop-off by step** (where in-progress/abandoned runs stopped).
   - **Common paths** (top N) and outcome distribution; overlay as heatmap on the flowchart.
-- Runs considered **abandoned** after configurable inactivity (default 30 days).
+- Runs are automatically marked **abandoned** after **7 days** without activity (maintenance job, every 6 hours).
 
 ## 12. Architecture
 

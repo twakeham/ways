@@ -183,6 +183,7 @@ export async function wayRoutes(app: FastifyInstance) {
       folderId: way.folderId,
       path: wayPath(folderPaths(folders.values()), way),
       layoutMode: way.layoutMode,
+      allowResume: way.allowResume,
       status: way.status,
       latestVersion: way.latestVersion,
       ownerId: way.ownerId,
@@ -229,6 +230,7 @@ export async function wayRoutes(app: FastifyInstance) {
         folderId: z.string().optional(),
         ownerId: z.string().optional(),
         layoutMode: z.enum(['auto', 'manual']).optional(),
+        allowResume: z.boolean().optional(),
       }),
       req.body,
     );
@@ -237,7 +239,7 @@ export async function wayRoutes(app: FastifyInstance) {
     const next = { folderId: body.folderId ?? way.folderId, title: body.title ?? way.title };
     const moved = next.folderId !== way.folderId || next.title !== way.title;
     if (moved) await assertNameFree(next.folderId, next.title, { wayId: id });
-    await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId, ownerId: body.ownerId, layoutMode: body.layoutMode } });
+    await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId, ownerId: body.ownerId, layoutMode: body.layoutMode, allowResume: body.allowResume } });
     if (moved) {
       const paths = await loadFolderPaths();
       await rememberPath('way', id, wayPath(paths, way), wayPath(paths, next));

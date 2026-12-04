@@ -116,6 +116,8 @@ model Way {
   reviewReminderKey     String?
   /// How the flowchart is laid out for everyone (auto | manual). Not versioned: changing it applies immediately.
   layoutMode            String    @default("auto")
+  /// Whether the Way page offers "Continue where you left off" for unfinished runs (off: Start always starts fresh).
+  allowResume           Boolean   @default(false)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
