@@ -8,7 +8,7 @@ import { type AuthUser, isAdmin, requireUser } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { approverIds, audit, notify } from '../lib/events';
 import { folderMap, RESPONSIBLE_TYPES, responsibleName, responsibleUserIds, reviewLeadDays, reviewSchedule } from '../lib/review';
-import { hasChanges } from './reviews';
+import { approveReview, DIRECT_COMMENT, hasChanges } from './reviews';
 import { atLeast, canViewWay, folderAccess, loadWay, requireFolder } from '../lib/permissions';
 import { assertNameFree, folderPaths, loadFolderPaths, rememberPath, resolvePath, wayPath } from '../lib/paths';
 import { storage } from '../lib/storage';
@@ -198,7 +198,8 @@ export async function wayRoutes(app: FastifyInstance) {
         // The draft has unpublished edits that a periodic review would include.
         draftHasChanges: canStartPeriodic ? await hasChanges(id, way.latestVersion!, draft!.graph as unknown as FlowGraph, way.title) : false,
       },
-      versions: versions.map((v) => ({ ...v, publishedByName: names.get(v.publishedById), submittedByName: names.get(v.submittedById) })),
+      // Approvers can't approve their own submissions, so the same person on both sides means an admin published directly.
+      versions: versions.map((v) => ({ ...v, direct: v.publishedById === v.submittedById, publishedByName: names.get(v.publishedById), submittedByName: names.get(v.submittedById) })),
       draft: draft
         ? {
             state: draft.state,
@@ -255,11 +256,13 @@ export async function wayRoutes(app: FastifyInstance) {
         reviewResponsibleType: z.enum(RESPONSIBLE_TYPES),
         reviewResponsibleId: z.string().nullable().default(null),
         note: z.string().max(4000).default(''),
+        /** Admins: apply straight away instead of asking an approver. */
+        direct: z.boolean().default(false),
       }),
       req.body,
     );
-    const settings = { ...body, reviewResponsibleId: body.reviewResponsibleType === 'owner' ? null : body.reviewResponsibleId };
-    delete (settings as { note?: string }).note;
+    if (body.direct && !isAdmin(user)) throw forbidden('Only admins can change review settings without approval');
+    const { note, direct, ...settings } = { ...body, reviewResponsibleId: body.reviewResponsibleType === 'owner' ? null : body.reviewResponsibleId };
     if (settings.reviewResponsibleType === 'user' && !(await prisma.user.count({ where: { id: settings.reviewResponsibleId ?? '', disabledAt: null } })))
       throw badRequest('Choose the responsible user');
     if (settings.reviewResponsibleType === 'group' && !(await prisma.userGroup.count({ where: { id: settings.reviewResponsibleId ?? '' } }))) throw badRequest('Choose the responsible group');
@@ -283,11 +286,12 @@ export async function wayRoutes(app: FastifyInstance) {
         } as unknown as Prisma.InputJsonValue,
         title: way.title,
         submittedById: user.id,
-        note: body.note,
+        note,
       },
     });
+    await audit(user.id, 'review.submitted', 'way', id, { reviewId: review.id, kind: 'settings', settings, direct });
+    if (direct) return { id: review.id, ...(await approveReview(review, user, DIRECT_COMMENT, true)) };
     await notify((await approverIds()).filter((a) => a !== user.id), 'review_submitted', { reviewId: review.id, wayId: id, wayTitle: way.title, byName: user.name, kind: 'settings' });
-    await audit(user.id, 'review.submitted', 'way', id, { reviewId: review.id, kind: 'settings', settings });
     return { id: review.id };
   });
 

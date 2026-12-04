@@ -480,7 +480,7 @@ function Editor({ wayId }: { wayId: string }) {
             <FlaskConical className="h-4 w-4" /> Preview
           </Button>
           <Button size="sm" disabled={!editable} onClick={async () => (await save()) && setSubmitOpen(true)}>
-            <Send className="h-4 w-4" /> Submit for review
+            <Send className="h-4 w-4" /> {isAdmin ? 'Publish' : 'Submit for review'}
           </Button>
         </div>
       </div>
@@ -632,40 +632,57 @@ function SubmitDialog({ open, onClose, wayId, issues }: { open: boolean; onClose
   const nav = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
+  // Admins publish straight away; they can still ask for a review.
+  const { isAdmin } = useSession();
   const [note, setNote] = useState('');
   const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'direct' | 'review' | null>(null);
   const blocked = hasErrors(issues);
   const warnings = issues.filter((i) => i.level === 'warning');
-  const submit = async () => {
-    setBusy(true);
+  const submit = async (direct: boolean) => {
+    setBusy(direct ? 'direct' : 'review');
     setError(null);
     try {
-      await post(`/ways/${wayId}/reviews`, { note });
+      const r = await post<{ version?: number | null }>(`/ways/${wayId}/reviews`, { note, direct });
       await qc.invalidateQueries();
-      toast('Submitted for review', 'success');
+      toast(direct ? `Published as v${r.version}` : 'Submitted for review', 'success');
       nav(`/w/${wayId}`);
     } catch (e) {
       setError(e);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="Submit for review"
+      title={isAdmin ? 'Publish' : 'Submit for review'}
       footer={
-        <Button onClick={submit} loading={busy} disabled={blocked}>
-          <Send className="h-4 w-4" /> Submit
-        </Button>
+        isAdmin ? (
+          <>
+            <Button variant="ghost" onClick={() => submit(false)} loading={busy === 'review'} disabled={blocked || !!busy}>
+              Submit for review instead
+            </Button>
+            <Button onClick={() => submit(true)} loading={busy === 'direct'} disabled={blocked || !!busy}>
+              <Send className="h-4 w-4" /> Publish now
+            </Button>
+          </>
+        ) : (
+          <Button onClick={() => submit(false)} loading={!!busy} disabled={blocked}>
+            <Send className="h-4 w-4" /> Submit
+          </Button>
+        )
       }
     >
       {blocked ? (
         <div className="mb-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-          Fix {issues.filter((i) => i.level === 'error').length} error(s) before submitting. Open the validation panel to see them.
+          Fix {issues.filter((i) => i.level === 'error').length} error(s) before {isAdmin ? 'publishing' : 'submitting'}. Open the validation panel to see them.
         </div>
+      ) : isAdmin ? (
+        <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
+          As an admin you can publish this draft as a new version straight away — no review needed. New runs use it immediately; runs in progress stay on their version.
+        </p>
       ) : (
         <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
           The draft will be locked while an approver reviews it. Once approved it is published as a new version. <Badge color="blue">Followers keep using the current version until then</Badge>
@@ -681,7 +698,7 @@ function SubmitDialog({ open, onClose, wayId, issues }: { open: boolean; onClose
           </ul>
         </details>
       )}
-      <Textarea placeholder="What changed? (optional, shown to the reviewer)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <Textarea placeholder={isAdmin ? 'What changed? (optional, kept with the version)' : 'What changed? (optional, shown to the reviewer)'} value={note} onChange={(e) => setNote(e.target.value)} />
       <div className="mt-2">
         <ErrorBox error={error} />
       </div>

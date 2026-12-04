@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { FlowGraph } from '@ways/schema';
 import { diffGraphs, hasErrors, validateGraph } from '@ways/engine';
 import { prisma } from '../db';
-import { isApprover, requireAdmin, requireApprover, requireUser } from '../lib/auth';
+import { isAdmin, isApprover, requireAdmin, requireApprover, requireUser } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { approverIds, audit, notify } from '../lib/events';
 import { archivedFolderIds, atLeast, folderLevels, loadWay } from '../lib/permissions';
@@ -19,12 +19,76 @@ export async function hasChanges(wayId: string, versionNumber: number, graph: Fl
   return !!(d.summary.added || d.summary.removed || d.summary.changed) || latest.title !== title;
 }
 
+export const DIRECT_COMMENT = 'Published directly (admin)';
+
+type Approver = { id: string; name: string };
+type ReviewRow = Awaited<ReturnType<typeof prisma.review.findUniqueOrThrow>>;
+
+/**
+ * Approves a pending review: applies settings, signs off an unchanged periodic review, or publishes a new
+ * version. `direct` means an admin is publishing their own change without review: the submitter is told
+ * nothing (they did it) and the Way's owner is notified instead.
+ */
+export async function approveReview(review: ReviewRow, user: Approver, comment: string | undefined, direct = false) {
+  const id = review.id;
+  const now = new Date();
+  const recipients = direct ? (await prisma.way.findUniqueOrThrow({ where: { id: review.wayId }, select: { ownerId: true } })).ownerId : review.submittedById;
+  const tell = async (payload: Record<string, unknown>) => {
+    if (recipients !== user.id) await notify([recipients], 'review_approved', { reviewId: id, wayId: review.wayId, wayTitle: review.title, byName: user.name, direct, ...payload });
+  };
+  const decided = { status: 'approved', reviewerId: user.id, comment: comment || null, decidedAt: now };
+  if (review.kind === 'settings') {
+    const s = review.settings as unknown as ReviewSettings;
+    await prisma.$transaction([
+      prisma.way.update({
+        where: { id: review.wayId },
+        data: { reviewIntervalMonths: s.reviewIntervalMonths, reviewResponsibleType: s.reviewResponsibleType, reviewResponsibleId: s.reviewResponsibleId, reviewReminderKey: null },
+      }),
+      prisma.review.update({ where: { id }, data: decided }),
+    ]);
+    await tell({ kind: 'settings' });
+    await audit(user.id, 'review.approved', 'way', review.wayId, { reviewId: id, kind: 'settings', settings: s, direct });
+    return { version: null, settingsApplied: true };
+  }
+  // Periodic review with nothing changed: the approver signs off; no new version, but the cycle restarts.
+  if (review.kind === 'periodic' && review.baseVersionNumber && !(await hasChanges(review.wayId, review.baseVersionNumber, review.snapshot as unknown as FlowGraph, review.title))) {
+    await prisma.$transaction([
+      prisma.way.update({ where: { id: review.wayId }, data: { lastApprovedAt: now, reviewReminderKey: null } }),
+      prisma.draft.update({ where: { wayId: review.wayId }, data: { state: 'editing' } }),
+      prisma.review.update({ where: { id }, data: decided }),
+    ]);
+    await tell({ kind: 'periodic', signedOff: true });
+    await audit(user.id, 'review.approved', 'way', review.wayId, { reviewId: id, kind: 'periodic', signedOff: true, direct });
+    return { version: null, signedOff: true };
+  }
+  const number = await prisma.$transaction(async (tx) => {
+    const way = await tx.way.findUniqueOrThrow({ where: { id: review.wayId } });
+    const n = (way.latestVersion ?? 0) + 1;
+    await tx.version.create({
+      data: { wayId: way.id, number: n, title: review.title, graph: review.snapshot as Prisma.InputJsonValue, publishedById: user.id, submittedById: review.submittedById },
+    });
+    // A new published version restarts the periodic-review cycle.
+    await tx.way.update({ where: { id: way.id }, data: { latestVersion: n, lastApprovedAt: now, reviewReminderKey: null } });
+    await tx.draft.update({ where: { wayId: way.id }, data: { state: 'editing' } });
+    await tx.review.update({ where: { id }, data: decided });
+    return n;
+  });
+  await refreshSearchText(review.wayId);
+  await tell({ version: number });
+  await audit(user.id, 'review.approved', 'way', review.wayId, { reviewId: id, version: number, direct });
+  return { version: number };
+}
+
 export async function reviewRoutes(app: FastifyInstance) {
   app.post('/ways/:id/reviews', async (req) => {
     const user = requireUser(req);
     const { id } = req.params as { id: string };
     const { way } = await loadWay(user, id, 'edit');
-    const { note, periodic } = parse(z.object({ note: z.string().max(4000).default(''), periodic: z.boolean().default(false) }), req.body ?? {});
+    const { note, periodic, direct } = parse(
+      z.object({ note: z.string().max(4000).default(''), periodic: z.boolean().default(false), direct: z.boolean().default(false) }),
+      req.body ?? {},
+    );
+    if (direct && !isAdmin(user)) throw forbidden('Only admins can publish without review');
     const draft = await prisma.draft.findUniqueOrThrow({ where: { wayId: id } });
     if (draft.state !== 'editing') throw conflict('This draft is already in review');
     if (draft.lockedById && draft.lockedById !== user.id && draft.lockExpiresAt && draft.lockExpiresAt > new Date())
@@ -50,8 +114,9 @@ export async function reviewRoutes(app: FastifyInstance) {
       await tx.draft.update({ where: { wayId: id }, data: { state: 'in_review', lockedById: null, lockExpiresAt: null } });
       return r;
     });
+    await audit(user.id, 'review.submitted', 'way', id, { reviewId: review.id, kind: review.kind, direct });
+    if (direct) return { id: review.id, ...(await approveReview(review, user, DIRECT_COMMENT, true)) };
     await notify((await approverIds()).filter((a) => a !== user.id), 'review_submitted', { reviewId: review.id, wayId: id, wayTitle: way.title, byName: user.name, kind: review.kind });
-    await audit(user.id, 'review.submitted', 'way', id, { reviewId: review.id, kind: review.kind });
     return { id: review.id };
   });
 
@@ -187,47 +252,7 @@ export async function reviewRoutes(app: FastifyInstance) {
     await loadWay(user, review.wayId);
     if (review.submittedById === user.id) throw forbidden('You cannot approve your own submission');
     const { comment } = parse(z.object({ comment: z.string().max(4000).optional() }), req.body ?? {});
-    const now = new Date();
-    if (review.kind === 'settings') {
-      const s = review.settings as unknown as ReviewSettings;
-      await prisma.$transaction([
-        prisma.way.update({
-          where: { id: review.wayId },
-          data: { reviewIntervalMonths: s.reviewIntervalMonths, reviewResponsibleType: s.reviewResponsibleType, reviewResponsibleId: s.reviewResponsibleId, reviewReminderKey: null },
-        }),
-        prisma.review.update({ where: { id }, data: { status: 'approved', reviewerId: user.id, comment: comment || null, decidedAt: now } }),
-      ]);
-      await notify([review.submittedById], 'review_approved', { reviewId: id, wayId: review.wayId, wayTitle: review.title, kind: 'settings', byName: user.name });
-      await audit(user.id, 'review.approved', 'way', review.wayId, { reviewId: id, kind: 'settings', settings: s });
-      return { version: null, settingsApplied: true };
-    }
-    // Periodic review with nothing changed: the approver signs off; no new version, but the cycle restarts.
-    if (review.kind === 'periodic' && review.baseVersionNumber && !(await hasChanges(review.wayId, review.baseVersionNumber, review.snapshot as unknown as FlowGraph, review.title))) {
-      await prisma.$transaction([
-        prisma.way.update({ where: { id: review.wayId }, data: { lastApprovedAt: now, reviewReminderKey: null } }),
-        prisma.draft.update({ where: { wayId: review.wayId }, data: { state: 'editing' } }),
-        prisma.review.update({ where: { id }, data: { status: 'approved', reviewerId: user.id, comment: comment || null, decidedAt: now } }),
-      ]);
-      await notify([review.submittedById], 'review_approved', { reviewId: id, wayId: review.wayId, wayTitle: review.title, kind: 'periodic', signedOff: true, byName: user.name });
-      await audit(user.id, 'review.approved', 'way', review.wayId, { reviewId: id, kind: 'periodic', signedOff: true });
-      return { version: null, signedOff: true };
-    }
-    const number = await prisma.$transaction(async (tx) => {
-      const way = await tx.way.findUniqueOrThrow({ where: { id: review.wayId } });
-      const n = (way.latestVersion ?? 0) + 1;
-      await tx.version.create({
-        data: { wayId: way.id, number: n, title: review.title, graph: review.snapshot as Prisma.InputJsonValue, publishedById: user.id, submittedById: review.submittedById },
-      });
-      // A new published version restarts the periodic-review cycle.
-      await tx.way.update({ where: { id: way.id }, data: { latestVersion: n, lastApprovedAt: now, reviewReminderKey: null } });
-      await tx.draft.update({ where: { wayId: way.id }, data: { state: 'editing' } });
-      await tx.review.update({ where: { id }, data: { status: 'approved', reviewerId: user.id, comment: comment || null, decidedAt: now } });
-      return n;
-    });
-    await refreshSearchText(review.wayId);
-    await notify([review.submittedById], 'review_approved', { reviewId: id, wayId: review.wayId, wayTitle: review.title, version: number, byName: user.name });
-    await audit(user.id, 'review.approved', 'way', review.wayId, { reviewId: id, version: number });
-    return { version: number };
+    return approveReview(review, user, comment);
   });
 
   app.post('/reviews/:id/reject', async (req) => {

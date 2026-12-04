@@ -48,8 +48,13 @@ function describe(n: Notification): { text: string; href: string } {
       };
     case 'review_approved':
       return {
-        text:
-          p.kind === 'settings'
+        text: p.direct
+          ? p.kind === 'settings'
+            ? `${p.byName} changed the review settings for “${p.wayTitle}”`
+            : p.signedOff
+              ? `${p.byName} signed off the periodic review of “${p.wayTitle}”`
+              : `${p.byName} published “${p.wayTitle}” as v${p.version} (no review needed)`
+          : p.kind === 'settings'
             ? `${p.byName} approved the new review settings for “${p.wayTitle}”`
             : p.signedOff
               ? `${p.byName} signed off the periodic review of “${p.wayTitle}”`

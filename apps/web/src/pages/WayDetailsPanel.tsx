@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, ClipboardCheck, Send } from 'lucide-react';
+import { CalendarClock, ClipboardCheck, Save, Send } from 'lucide-react';
 import { patch, post } from '../lib/api';
+import { useSession } from '../lib/session';
 import { cn, formatDay } from '../lib/utils';
 import { Badge, Button, ErrorBox, Field, Input, Modal, Select, Textarea, useToast } from '../components/ui';
 import { describeInterval, REVIEW_PRESETS, useDirectory, useFolders } from '../components/folders';
@@ -141,6 +142,7 @@ function ReviewSettings({ way }: { way: DetailsWay }) {
   const qc = useQueryClient();
   const toast = useToast();
   const dir = useDirectory();
+  const { isAdmin } = useSession();
   const r = way.review;
   const pending = way.pendingSettingsReview;
   const initial = useMemo(() => ({ months: r.intervalMonths, type: r.responsibleType, id: r.responsibleId ?? '' }), [r.intervalMonths, r.responsibleType, r.responsibleId]);
@@ -156,10 +158,10 @@ function ReviewSettings({ way }: { way: DetailsWay }) {
     setError(null);
     setBusy(true);
     try {
-      await post(`/ways/${way.id}/review-settings`, { reviewIntervalMonths: s.months, reviewResponsibleType: s.type, reviewResponsibleId: s.type === 'owner' ? null : s.id || null, note });
+      await post(`/ways/${way.id}/review-settings`, { reviewIntervalMonths: s.months, reviewResponsibleType: s.type, reviewResponsibleId: s.type === 'owner' ? null : s.id || null, note, direct: isAdmin });
       await qc.invalidateQueries();
       setNote('');
-      toast('Change sent for approval', 'success');
+      toast(isAdmin ? 'Review settings updated' : 'Change sent for approval', 'success');
     } catch (e) {
       setError(e);
     } finally {
@@ -225,7 +227,7 @@ function ReviewSettings({ way }: { way: DetailsWay }) {
             )}
           </div>
         </Field>
-        {changed && (
+        {changed && !isAdmin && (
           <Field label="Note for the approver (optional)">
             <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why the change?" />
           </Field>
@@ -242,14 +244,14 @@ function ReviewSettings({ way }: { way: DetailsWay }) {
       ) : (
         <div className="flex items-center gap-2">
           <Button variant="outline" onClick={submit} disabled={!changed || (s.type !== 'owner' && !s.id)} loading={busy}>
-            <Send className="h-4 w-4" /> Request change
+            {isAdmin ? <Save className="h-4 w-4" /> : <Send className="h-4 w-4" />} {isAdmin ? 'Save change' : 'Request change'}
           </Button>
           {changed && (
             <Button variant="ghost" onClick={() => setS(initial)}>
               Discard
             </Button>
           )}
-          <span className="text-xs text-slate-500">Changes need an approver.</span>
+          <span className="text-xs text-slate-500">{isAdmin ? 'Applied immediately (admin).' : 'Changes need an approver.'}</span>
         </div>
       )}
       <ErrorBox error={error} />
@@ -275,23 +277,24 @@ export function ReviewStatusLine({ review: r }: { review: WayReview }) {
 function StartPeriodicReview({ wayId, review: r }: { wayId: string; review: WayReview }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const { isAdmin } = useSession();
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
   const [error, setError] = useState<unknown>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'direct' | 'review' | null>(null);
   const urgent = r.state === 'due_soon' || r.state === 'overdue';
-  const submit = async () => {
+  const submit = async (direct: boolean) => {
     setError(null);
-    setBusy(true);
+    setBusy(direct ? 'direct' : 'review');
     try {
-      await post(`/ways/${wayId}/reviews`, { periodic: true, note });
+      const res = await post<{ version?: number | null }>(`/ways/${wayId}/reviews`, { periodic: true, note, direct });
       await qc.invalidateQueries();
       setOpen(false);
-      toast('Periodic review sent to approvers', 'success');
+      toast(!direct ? 'Periodic review sent to approvers' : res.version ? `Published as v${res.version} — next review scheduled` : 'Signed off — next review scheduled', 'success');
     } catch (e) {
       setError(e);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
   return (
@@ -315,9 +318,20 @@ function StartPeriodicReview({ wayId, review: r }: { wayId: string; review: WayR
             <Button variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={submit} loading={busy}>
-              Send to approvers
-            </Button>
+            {isAdmin ? (
+              <>
+                <Button variant="outline" onClick={() => submit(false)} loading={busy === 'review'} disabled={!!busy}>
+                  Send to approvers
+                </Button>
+                <Button onClick={() => submit(true)} loading={busy === 'direct'} disabled={!!busy}>
+                  {r.draftHasChanges ? 'Publish now' : 'Sign off now'}
+                </Button>
+              </>
+            ) : (
+              <Button onClick={() => submit(false)} loading={!!busy}>
+                Send to approvers
+              </Button>
+            )}
           </>
         }
       >

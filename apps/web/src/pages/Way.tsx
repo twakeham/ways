@@ -22,7 +22,7 @@ export interface WayDetail {
   canEdit: boolean;
   review: WayReview;
   pendingSettingsReview: { id: string; settings: { reviewIntervalMonths: number | null; reviewResponsibleType: ResponsibleType; reviewResponsibleId: string | null } } | null;
-  versions: { number: number; title: string; publishedAt: string; publishedByName: string; submittedByName: string }[];
+  versions: { number: number; title: string; publishedAt: string; publishedByName: string; submittedByName: string; direct: boolean }[];
   draft?: { state: string; updatedAt: string; lock: { userId: string; userName: string } | null };
   pendingReview: { id: string } | null;
   lastDecision: { status: string; comment: string | null; reviewerName: string; decidedAt: string; reviewId: string } | null;
@@ -294,7 +294,7 @@ function Versions({ way }: { way: WayDetail }) {
               </td>
               <td className="px-3 py-2">{formatDate(v.publishedAt)}</td>
               <td className="px-3 py-2">{v.submittedByName}</td>
-              <td className="px-3 py-2">{v.publishedByName}</td>
+              <td className="px-3 py-2">{v.direct ? <span className="text-slate-500">Published directly (admin)</span> : v.publishedByName}</td>
               <td className="px-3 py-2 text-right">
                 <Link to={`/w/${way.id}/v/${v.number}`} className="mr-3 text-accent hover:underline">
                   View

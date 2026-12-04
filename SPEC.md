@@ -201,6 +201,7 @@ Draft ──submit──▶ In Review ──approve──▶ Published vN (immut
 - **Approve** → creates immutable Version `vN+1`, becomes the latest published; draft unlocks and continues from the published state.
 - **Reject** → requires a comment; draft unlocks and returns to Author.
 - **No self-approval**: the submitter cannot approve. (Phase 3: configurable N required approvers.)
+- **Admins publish without review**: in the editor, admins get **Publish** (instead of *Submit for review*); *Publish now* creates the new version immediately (restarting the periodic-review cycle), while *Submit for review instead* follows the normal flow. The same applies to admins' periodic reviews (*Sign off now* / *Publish now*, or *Send to approvers*) and review-settings changes (applied immediately). A review record approved by the admin is still kept, the version history shows "Published directly (admin)" in place of the approver, and the Way's owner is notified.
 - **Restore**: Authors can reset the draft from any previous version (which then goes through approval).
 - **Unpublish/Archive**: Admin/Author with manage permission can archive a Way (hidden from followers; in-progress runs can complete).
 - **Notifications**: in-app (bell) in Phase 1; email in Phase 2. Events: submitted, approved, rejected, mention, lock broken.
