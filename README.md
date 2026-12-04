@@ -37,7 +37,10 @@ npm test            # unit tests + API integration tests (Vitest)
 npm run test:e2e    # end-to-end browser tests (Playwright)
 npm run typecheck   # TypeScript across engine, api and web
 npm run db:migrate  # apply Prisma migrations to DATABASE_URL
+npm run seed:demo   # create/update the "New Starter Onboarding" demo (needs `npm run dev` running)
 ```
+
+The demo (sub-flows, nesting, mappings, groups, rules, templates, deep links) is described in [docs/demo-onboarding.md](docs/demo-onboarding.md).
 
 ### Tests
 
