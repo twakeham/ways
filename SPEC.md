@@ -78,6 +78,7 @@ Each Way has a **layout mode** (`graph.layout.mode`), switchable in the editor t
   - a decision's options fan out evenly beneath it, left-to-right in the order they were created, with the decision centred above;
   - nodes follow flow order from Start (depth-first), so loop-back connections route around the side instead of reordering the chart;
   - groups wrap their contents; collapsed groups become a single node and connections attach to it. Connections that a collapsed group merges onto the same visible start and end are drawn as **one** connection: labelled with their shared label or "N paths" (hovering lists the individual labels); in the runner, if one of them was taken it is drawn as taken and labelled "<taken label> +N". Bundled connections can't be selected in the editor — expand the group to edit them.
+  - Collapsing or expanding a group (editor, runner, review, Browse steps) keeps that group where it was on screen; if the expanded group would overflow the view, the view shifts so as much of it as fits is visible, header first. In the runner this counts as the follower moving the view (no re-centring until the next transition).
   Authors can still drag a node onto/off a group to change grouping; other drags snap back.
 - **Manual**: node positions are stored and dragged freely; **Tidy up** applies the auto rules once.
 

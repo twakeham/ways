@@ -45,6 +45,7 @@ import { nodeTypes } from '../flow/nodes';
 import { edgeTypes } from '../flow/edges';
 import { autoLayout } from '../flow/layout';
 import { useAutoLayout } from '../flow/useAutoLayout';
+import { useKeepInView } from '../flow/useKeepInView';
 import { sortParentsFirst, withRoutes, type RFEdge, type RFNode } from '../flow/convert';
 import { SEPARATOR_CLASS, useResizablePanel } from '../components/useResizablePanel';
 import { absolute, useEditor } from './store';
@@ -215,10 +216,17 @@ function Editor({ wayId }: { wayId: string }) {
   const errorCount = issues.filter((i) => i.level === 'error').length;
   const warnCount = issues.length - errorCount;
 
-  const toggleCollapse = useCallback((id: string) => {
-    const n = useEditor.getState().nodes.find((x) => x.id === id)?.data.node;
-    if (n) useEditor.getState().updateNode(id, { group: { ...(n.group ?? {}), collapsed: !n.group?.collapsed } });
-  }, []);
+  const keepInView = useKeepInView();
+  const toggleCollapse = useCallback(
+    (id: string) => {
+      const n = useEditor.getState().nodes.find((x) => x.id === id)?.data.node;
+      if (!n) return;
+      // In auto layout the chart re-flows; keep the toggled group where it was on screen.
+      if (useEditor.getState().layoutMode === 'auto') keepInView.capture(id);
+      useEditor.getState().updateNode(id, { group: { ...(n.group ?? {}), collapsed: !n.group?.collapsed } });
+    },
+    [keepInView],
+  );
 
   // Auto layout: recomputed whenever the structure changes, then applied to node positions.
   const { layout } = useAutoLayout(loaded.current ? graph : null, auto);
@@ -239,8 +247,10 @@ function Editor({ wayId }: { wayId: string }) {
         const n = rf.getInternalNode(focus);
         if (n) rf.setCenter(n.internals.positionAbsolute.x + 100, n.internals.positionAbsolute.y + 40, { zoom: Math.max(rf.getZoom(), 0.8), duration: 300 });
       }, 50);
+    } else {
+      keepInView.restore();
     }
-  }, [layout, auto, rf]);
+  }, [layout, auto, rf, keepInView]);
 
   const renderNodes = useMemo(
     () =>

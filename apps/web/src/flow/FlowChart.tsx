@@ -6,6 +6,7 @@ import { nodeTypes } from './nodes';
 import { edgeTypes } from './edges';
 import { isAutoLayout } from './layout';
 import { useAutoLayout } from './useAutoLayout';
+import { useKeepInView } from './useKeepInView';
 import { PageLoading } from '../components/ui';
 
 /** Zoom used when centring the focused (current/previewed) node. */
@@ -33,6 +34,8 @@ function Chart({ graph, nodeExtra, edgeExtra, onNodeClick, focusNodeId, showNote
     return !!n?.measured.width;
   });
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const userMoved = useRef(false);
+  const keepInView = useKeepInView();
 
   // Expand the group(s) containing the focused step so it is visible; other groups keep their state.
   useEffect(() => {
@@ -66,19 +69,28 @@ function Chart({ graph, nodeExtra, edgeExtra, onNodeClick, focusNodeId, showNote
     const rfNodes = toRFNodes(view, (n) => ({
       ...(nodeExtra?.(n) ?? {}),
       autoLayout: auto,
-      onToggleCollapse: (id: string) => setCollapsed((c) => ({ ...c, [id]: !(c[id] ?? graph.nodes.find((x) => x.id === id)?.group?.collapsed ?? false) })),
+      onToggleCollapse: (id: string) => {
+        // Treat a toggle as the user taking control of the view: keep the group in place, don't re-centre.
+        userMoved.current = true;
+        keepInView.capture(id);
+        setCollapsed((c) => ({ ...c, [id]: !(c[id] ?? graph.nodes.find((x) => x.id === id)?.group?.collapsed ?? false) }));
+      },
     })).map((n) => ({ ...n, draggable: false, connectable: false, selectable: !!onNodeClick }));
     return layout ? withLayout(rfNodes, layout) : rfNodes;
-  }, [view, graph, nodeExtra, onNodeClick, layout, auto]);
+  }, [view, graph, nodeExtra, onNodeClick, layout, auto, keepInView]);
   const edges = useMemo(() => {
     const rfEdges = toRFEdges(view, edgeExtra);
     return layout ? withRoutes(rfEdges, layout) : rfEdges;
   }, [view, edgeExtra, layout]);
 
+  // After a group toggle re-lays out the chart, put the group back where it was on screen.
+  useEffect(() => {
+    if (layout) keepInView.restore();
+  }, [layout, keepInView]);
+
   // Follow the focused node: centre it at a fixed zoom whenever it changes. If the user pans/zooms the
   // chart themselves, leave their view alone until the focus moves to another node.
   const containerRef = useRef<HTMLDivElement>(null);
-  const userMoved = useRef(false);
   const lastFocus = useRef<string | null>(null);
   const centreOnFocus = useCallback(
     (duration: number) => {
