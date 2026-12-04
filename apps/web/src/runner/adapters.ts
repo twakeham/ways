@@ -1,11 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FlowGraph, RunState } from '@ways/schema';
-import { advance as engineAdvance, goBack, initialState, previousStep, RunError } from '@ways/engine';
-import { post, patch, errorMessage } from '../lib/api';
+import type { FlowGraph, FrameWay, RunState } from '@ways/schema';
+import { initialState, runAdvance, runBack, runHistory, runPreviousStep, RunError, type GraphSource, type HistoryItem } from '@ways/engine';
+import { get, post, patch, errorMessage } from '../lib/api';
+
+/** A calling Way shown in the runner's breadcrumb (outermost first), with its chart and path. */
+export interface TrailEntry {
+  title: string;
+  graph: FlowGraph;
+  path: string[];
+  edgePath: string[];
+}
 
 export interface RunnerAdapter {
+  /** Chart of the frame the follower is in (the run's Way, or a sub-flow). */
   graph: FlowGraph;
   state: RunState;
+  /** Calling Ways when inside a sub-flow. */
+  trail: TrailEntry[];
+  /** Steps taken (nested for sub-flows), once complete. */
+  history: HistoryItem[];
   status: 'in_progress' | 'completed' | 'abandoned';
   outcome: string | null;
   context: Record<string, unknown>;
@@ -20,57 +33,105 @@ export interface RunnerAdapter {
   restart?: () => void;
 }
 
-/** Runs entirely in the browser (used for draft previews). */
-export function useLocalRun(graph: FlowGraph | undefined, context: Record<string, unknown>): RunnerAdapter | null {
-  const init = useCallback(() => {
+/** Graphs for a browser-side run of a Way: its draft, plus called Ways fetched through it. */
+function browserGraphSource(wayId: string, root: FlowGraph): GraphSource {
+  const cache = new Map<string, FlowGraph>();
+  const fetchGraph = async (calledId: string, version?: number) => {
+    const r = await get<{ way: FrameWay; graph: FlowGraph }>(`/ways/${wayId}/subflow-graph/${calledId}${version ? `?version=${version}` : ''}`).catch((e) => {
+      throw new RunError(`This sub-flow can't be opened: ${errorMessage(e)}`, 'subflow-unavailable');
+    });
+    cache.set(`${r.way.wayId}@${r.way.version}`, r.graph);
+    return r;
+  };
+  return {
+    async graphOf(way) {
+      if (!way) return root;
+      return cache.get(`${way.wayId}@${way.version}`) ?? (await fetchGraph(way.wayId, way.version)).graph;
+    },
+    latest: (calledId) => fetchGraph(calledId),
+  };
+}
+
+async function trailOf(src: GraphSource, state: RunState, rootTitle: string): Promise<TrailEntry[]> {
+  return Promise.all((state.stack ?? []).map(async (f) => ({ title: f.way?.title ?? rootTitle, graph: await src.graphOf(f.way), path: f.path, edgePath: f.edgePath })));
+}
+
+interface LocalView {
+  state: RunState;
+  graph: FlowGraph;
+  trail: TrailEntry[];
+  previousStep: string | null;
+  history: HistoryItem[];
+}
+
+/** Runs entirely in the browser (used for draft previews), entering sub-flows like a real run. */
+export function useLocalRun(graph: FlowGraph | undefined, context: Record<string, unknown>, wayId: string, title: string): RunnerAdapter | null {
+  const src = useMemo(() => (graph ? browserGraphSource(wayId, graph) : null), [graph, wayId]);
+  const init = useCallback((): LocalView | null => {
     try {
-      return graph ? initialState(graph) : null;
+      return graph ? { state: initialState(graph), graph, trail: [], previousStep: null, history: [] } : null;
     } catch {
       return null;
     }
   }, [graph]);
-  const [state, setState] = useState<RunState | null>(init);
+  const [view, setView] = useState<LocalView | null>(init);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => setState(init()), [init]);
-  if (!graph || !state) return null;
-  const current = state.path[state.path.length - 1];
-  const done = graph.nodes.find((n) => n.id === current)?.type === 'end';
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setView(init()), [init]);
+
+  const show = useCallback(
+    async (state: RunState) => {
+      const [g, trail, previousStep] = await Promise.all([src!.graphOf(state.way), trailOf(src!, state, title), runPreviousStep(src!, state)]);
+      const done = !state.stack?.length && g.nodes.find((n) => n.id === state.path[state.path.length - 1])?.type === 'end';
+      setView({ state, graph: g, trail, previousStep, history: done ? await runHistory(src!, state) : [] });
+      setError(null);
+    },
+    [src, title],
+  );
+
+  if (!graph || !view || !src) return null;
+  const { state } = view;
+  const currentNode = view.graph.nodes.find((n) => n.id === state.path[state.path.length - 1]);
+  const done = !state.stack?.length && currentNode?.type === 'end';
+  const act = async (fn: () => Promise<RunState>) => {
+    setBusy(true);
+    try {
+      await show(await fn());
+      return true;
+    } catch (e) {
+      setError(e instanceof RunError ? e.message : errorMessage(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
   return {
-    graph,
+    graph: view.graph,
     state,
+    trail: view.trail,
+    history: view.history,
     status: done ? 'completed' : 'in_progress',
-    outcome: done ? graph.nodes.find((n) => n.id === current)?.end?.outcome ?? null : null,
+    outcome: done ? currentNode?.end?.outcome ?? null : null,
     context,
     readOnly: false,
-    busy: false,
+    busy,
     error,
-    previousStep: previousStep(graph, state),
-    setVariable: (k, v) => setState((s) => s && { ...s, variables: { ...s.variables, [k]: v } }),
-    setChecked: (id, c) => setState((s) => s && { ...s, checklist: { ...s.checklist, [id]: c } }),
-    advance: async (edgeId) => {
-      try {
-        setState(engineAdvance(graph, state, edgeId, context).state);
-        setError(null);
-        return true;
-      } catch (e) {
-        setError(e instanceof RunError ? e.message : String(e));
-        return false;
-      }
-    },
+    previousStep: view.previousStep,
+    setVariable: (k, v) => setView((s) => s && { ...s, state: { ...s.state, variables: { ...s.state.variables, [k]: v } } }),
+    setChecked: (id, c) => setView((s) => s && { ...s, state: { ...s.state, checklist: { ...s.state.checklist, [id]: c } } }),
+    advance: (edgeId) => act(async () => (await runAdvance(src, state, edgeId, context)).state),
     back: async (nodeId) => {
-      try {
-        setState(goBack(graph, state, nodeId));
-      } catch (e) {
-        setError(errorMessage(e));
-      }
+      await act(() => runBack(src, state, nodeId));
     },
-    restart: () => setState(init()),
+    restart: () => setView(init()),
   };
 }
 
 export interface ServerRun {
   id: string;
   graph: FlowGraph;
+  trail: TrailEntry[];
+  history: HistoryItem[];
   state: RunState;
   status: 'in_progress' | 'completed' | 'abandoned';
   outcome: string | null;
@@ -82,6 +143,8 @@ export interface ServerRun {
 /** Persists every change to the API; input changes are debounced. */
 export function useServerRun(run: ServerRun | undefined, onChanged: () => void): RunnerAdapter | null {
   const [state, setState] = useState<RunState | undefined>(run?.state);
+  const [frame, setFrame] = useState<{ graph: FlowGraph; trail: TrailEntry[] } | undefined>(run && { graph: run.graph, trail: run.trail ?? [] });
+  const [history, setHistory] = useState<HistoryItem[]>(run?.history ?? []);
   const [status, setStatus] = useState(run?.status);
   const [outcome, setOutcome] = useState(run?.outcome ?? null);
   const [prev, setPrev] = useState(run?.previousStep ?? null);
@@ -93,6 +156,8 @@ export function useServerRun(run: ServerRun | undefined, onChanged: () => void):
   useEffect(() => {
     if (!run) return;
     setState(run.state);
+    setFrame({ graph: run.graph, trail: run.trail ?? [] });
+    setHistory(run.history ?? []);
     setStatus(run.status);
     setOutcome(run.outcome);
     setPrev(run.previousStep);
@@ -135,9 +200,12 @@ export function useServerRun(run: ServerRun | undefined, onChanged: () => void):
   };
 
   return useMemo(() => {
-    if (!run || !state || !status) return null;
+    if (!run || !state || !status || !frame) return null;
+    const applyFrame = (r: { graph?: FlowGraph; trail?: TrailEntry[] }) => r.graph && setFrame({ graph: r.graph, trail: r.trail ?? [] });
     return {
-      graph: run.graph,
+      graph: frame.graph,
+      trail: frame.trail,
+      history,
       state,
       status,
       outcome,
@@ -161,10 +229,20 @@ export function useServerRun(run: ServerRun | undefined, onChanged: () => void):
         setError(null);
         try {
           await flush();
-          const r = await post<{ state: RunState; status: 'in_progress' | 'completed'; previousStep: string | null; transitions: any[] }>(`/runs/${run.id}/advance`, { edgeId });
+          const r = await post<{
+            state: RunState;
+            status: 'in_progress' | 'completed';
+            previousStep: string | null;
+            transitions: any[];
+            graph?: FlowGraph;
+            trail?: TrailEntry[];
+            history?: HistoryItem[];
+          }>(`/runs/${run.id}/advance`, { edgeId });
+          applyFrame(r);
           setState(r.state);
           setStatus(r.status);
           setPrev(r.previousStep);
+          if (r.history) setHistory(r.history);
           const done = r.transitions.find((t) => t.type === 'complete');
           if (done) setOutcome(done.data?.outcome ?? '');
           if (done) onChanged();
@@ -181,7 +259,8 @@ export function useServerRun(run: ServerRun | undefined, onChanged: () => void):
         setError(null);
         try {
           await flush();
-          const r = await post<{ state: RunState; previousStep: string | null }>(`/runs/${run.id}/back`, { nodeId });
+          const r = await post<{ state: RunState; previousStep: string | null; graph?: FlowGraph; trail?: TrailEntry[] }>(`/runs/${run.id}/back`, { nodeId });
+          applyFrame(r);
           setState(r.state);
           setPrev(r.previousStep);
         } catch (e) {
@@ -191,5 +270,5 @@ export function useServerRun(run: ServerRun | undefined, onChanged: () => void):
         }
       },
     };
-  }, [run, state, status, outcome, busy, error, prev, flush]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [run, state, frame, history, status, outcome, busy, error, prev, flush]); // eslint-disable-line react-hooks/exhaustive-deps
 }

@@ -198,3 +198,27 @@ export function editableVariables(graph: FlowGraph, frame: RunFrame): Set<string
 export function isRunComplete(graph: FlowGraph, state: RunState): boolean {
   return !depth(state) && getNode(graph, currentId(state)).type === 'end';
 }
+
+export interface HistoryItem {
+  nodeId: string;
+  title: string;
+  /** 0 = the run's own Way; 1+ = inside sub-flows. */
+  depth: number;
+}
+
+/** The steps taken through the run's own Way, with each finished sub-flow's steps nested under its node. */
+export async function runHistory(src: GraphSource, state: RunState): Promise<HistoryItem[]> {
+  const out: HistoryItem[] = [];
+  const walk = async (frame: RunFrame, d: number) => {
+    const graph = await src.graphOf(frame.way);
+    for (let i = 0; i < frame.path.length; i++) {
+      const node = graph.nodes.find((n) => n.id === frame.path[i]);
+      if (!node || (node.type === 'decision' && node.decision?.mode === 'automatic')) continue;
+      out.push({ nodeId: node.id, title: node.title, depth: d });
+      const child = frame.returned?.[String(i)];
+      if (child) await walk(child, d + 1);
+    }
+  };
+  await walk(state.stack?.length ? state.stack[0] : state, 0);
+  return out;
+}

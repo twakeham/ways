@@ -171,7 +171,7 @@ export const DEFAULT_ICON: Partial<Record<NodeType, string>> = {
   end: 'flag',
   step: 'workflow',
   input: 'clipboard-list',
-  subflow: 'workflow',
+  subflow: 'link',
   note: 'sticky-note',
 };
 

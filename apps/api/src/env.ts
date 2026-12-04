@@ -30,6 +30,8 @@ export const env = {
     secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? '',
   },
   maxUploadBytes: Number(process.env.MAX_UPLOAD_MB ?? 50) * 1024 * 1024,
+  /** Sign-in attempts allowed per minute per client. */
+  loginRateLimit: Number(process.env.LOGIN_RATE_LIMIT ?? 10),
   smtp: {
     host: process.env.SMTP_HOST,
     port: Number(process.env.SMTP_PORT ?? 587),

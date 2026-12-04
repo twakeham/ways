@@ -23,6 +23,7 @@ import {
   FlaskConical,
   GitBranch,
   LayoutGrid,
+  Link,
   Lock,
   Move,
   Wand2,
@@ -50,6 +51,7 @@ import { sortParentsFirst, withRoutes, type RFEdge, type RFNode } from '../flow/
 import { SEPARATOR_CLASS, useResizablePanel } from '../components/useResizablePanel';
 import { absolute, useEditor } from './store';
 import { EdgeInspector, NodeInspector } from './Inspector';
+import { useSubflowInfos } from './SubflowInspector';
 import { EdgeStylePanel, NodeStylePanel } from './StylePanel';
 
 const PALETTE: { type: NodeType; label: string; icon: typeof Workflow; hint: string }[] = [
@@ -57,6 +59,7 @@ const PALETTE: { type: NodeType; label: string; icon: typeof Workflow; hint: str
   { type: 'step', label: 'Step', icon: Workflow, hint: 'Instructions and content' },
   { type: 'input', label: 'Input', icon: ClipboardList, hint: 'Ask the follower for information' },
   { type: 'decision', label: 'Decision', icon: GitBranch, hint: 'Branch manually or by rules' },
+  { type: 'subflow', label: 'Sub-flow', icon: Link, hint: 'Run another Way, then continue' },
   { type: 'end', label: 'End', icon: Flag, hint: 'Finish with an outcome' },
   { type: 'group', label: 'Group', icon: SquareDashed, hint: 'Visual container (subgraph)' },
   { type: 'note', label: 'Note', icon: StickyNote, hint: 'Annotation for authors' },
@@ -217,9 +220,10 @@ function Editor({ wayId }: { wayId: string }) {
     void importMermaidText(text);
   }, [editable]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Validation
+  // Validation (sub-flow targets are checked against what their latest published versions offer)
   const graph = useMemo(() => useEditor.getState().graph(), [rev, nodes.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  const issues = useMemo(() => validateGraph(graph), [graph]);
+  const subflows = useSubflowInfos(wayId, graph);
+  const issues = useMemo(() => validateGraph(graph, { wayId, subflows: subflows.data }), [graph, wayId, subflows.data]);
   const issuesByNode = useMemo(() => {
     const m = new Map<string, ValidationIssue[]>();
     for (const i of issues) if (i.nodeId) (m.get(i.nodeId) ?? m.set(i.nodeId, []).get(i.nodeId)!).push(i);

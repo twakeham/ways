@@ -6,6 +6,7 @@ import { ContentEditor } from '../content/ContentEditor';
 import { Button, Field, Input, Label, Textarea } from '../components/ui';
 import { cn } from '../lib/utils';
 import { useEditor } from './store';
+import { SubflowInspector } from './SubflowInspector';
 
 const TYPE_NAMES: Record<string, string> = {
   start: 'Start',
@@ -157,7 +158,7 @@ export function NodeInspector({ node, wayId, editable, issues }: { node: FlowNod
         </>
       )}
 
-      {node.type === 'subflow' && <p className="text-sm text-slate-500">Sub-flows will be available in a later release.</p>}
+      {node.type === 'subflow' && <SubflowInspector node={node} wayId={wayId} editable={editable} />}
 
       {hasContent && (
         <div className="mt-2">

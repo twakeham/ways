@@ -75,7 +75,7 @@ function newNode(type: NodeType, position: { x: number; y: number }): FlowNode {
     case 'note':
       return { ...base, title: 'Note' };
     default:
-      return { ...base, title: 'Sub-flow' };
+      return { ...base, title: 'Sub-flow', subflow: { wayId: '', inputs: [], outputs: [] } };
   }
 }
 

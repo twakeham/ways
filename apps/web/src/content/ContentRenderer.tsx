@@ -13,6 +13,8 @@ export interface InteractiveProps {
   disabled?: boolean;
   /** Show validation messages (after the follower tried to continue). */
   showErrors?: boolean;
+  /** Variables supplied by a calling Way (read-only), and who supplied them. */
+  locked?: { keys: string[]; by: string };
 }
 
 interface Ctx {
@@ -89,7 +91,8 @@ function renderText(n: PMNode, ctx: Ctx, key: number): ReactNode {
 function InputFieldControl({ f, ctx }: { f: InputFieldAttrs; ctx: Ctx }) {
   const it = ctx.interactive;
   const value = it ? it.values[f.key] : undefined;
-  const disabled = !it || it.disabled;
+  const lockedBy = it?.locked?.keys.includes(f.key) ? it.locked.by : null;
+  const disabled = !it || it.disabled || !!lockedBy;
   const set = (v: unknown) => it?.onValue(f.key, v);
   const error = it?.showErrors ? validateInputValue(f, value) : null;
   const id = `in_${f.key}`;
@@ -177,6 +180,7 @@ function InputFieldControl({ f, ctx }: { f: InputFieldAttrs; ctx: Ctx }) {
         {f.required && <span className="ml-0.5 text-red-500">*</span>}
       </label>
       {control}
+      {lockedBy && <p className="mt-1 text-xs text-slate-500">Provided by {lockedBy}</p>}
       {f.help && f.type !== 'boolean' && <p className="mt-1 text-xs text-slate-500">{f.help}</p>}
       {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
     </div>

@@ -409,7 +409,7 @@ type FlowEdge = {
 4. Periodic review: intervals, due dates, responsible party, Start periodic review → approver sign-off (no new version when unchanged), reminders, badges, Admin → Review schedule.
 
 ### Phase 2
-Sub-flows (call/return, breadcrumb, parameter & return-value mapping) *(in progress)* · image annotation · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
+Sub-flows (call/return, breadcrumb, parameter & return-value mapping) *(built)* · image annotation · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
 
 ### Phase 3
 OIDC SSO · real-time co-editing (Yjs) · configurable N approvers · webhooks & public API (tokens).

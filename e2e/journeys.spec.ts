@@ -278,4 +278,56 @@ test.describe.serial('Phase 1 journeys', () => {
     await expect(page).toHaveURL(/\/runs\/[^/]+$/);
     await expect(page.locator('section').getByRole('button', { name: 'Start' })).toBeVisible();
   });
+  test('an author reuses a Way as a sub-flow; the follower runs through it and back', async ({ browser }) => {
+    const author = await signIn(browser, 'author');
+    await author.getByRole('link', { name: 'IT', exact: true }).click();
+    await author.getByRole('button', { name: 'New Way' }).click();
+    await author.getByRole('dialog').getByLabel('Title').fill('Onboard a contractor');
+    await author.getByRole('button', { name: 'Create & open editor' }).click();
+    await expect(author.getByText('All changes saved')).toBeVisible();
+    await author.getByRole('button', { name: 'Mermaid' }).click();
+    await author.getByRole('dialog').getByPlaceholder(/flowchart TD/).fill('flowchart TD\n  A([Start]) --> B[[Equipment]]\n  B --> C([Contractor ready])');
+    author.once('dialog', (d) => d.accept());
+    await author.getByRole('dialog').getByRole('button', { name: 'Import' }).click();
+
+    // Choose the Way to call (the step keeps the author's own title).
+    await author.locator('.react-flow__node[data-id="B"]').click();
+    await author.getByLabel('Search Ways to call').fill('new starter');
+    await author.getByRole('button', { name: new RegExp(WAY) }).click();
+    await expect(author.locator('aside').getByText(WAY, { exact: true })).toBeVisible();
+    await expect(author.getByRole('link', { name: 'Open' })).toBeVisible();
+    await expect(author.getByRole('button', { name: '0 errors · 0 warnings' })).toBeVisible();
+    await expect(author.getByText('All changes saved')).toBeVisible({ timeout: 15_000 });
+    await author.getByRole('button', { name: 'Submit for review' }).click();
+    await author.getByRole('dialog').getByRole('button', { name: 'Submit' }).click();
+    await expect(author.getByText('In review').first()).toBeVisible();
+
+    const approver = await signIn(browser, 'approver');
+    await approver.goto('/reviews');
+    await approver.getByRole('link', { name: /Onboard a contractor/ }).click();
+    await approver.getByRole('button', { name: 'Approve & publish' }).click();
+    await expect(approver.getByText('Published as v1')).toBeVisible();
+
+    const page = await signIn(browser, 'follower');
+    await page.getByLabel('Search').fill('Onboard a contractor');
+    await page.getByRole('link', { name: /Onboard a contractor/ }).click();
+    await page.getByRole('button', { name: 'Start', exact: true }).click();
+    const content = page.locator('section');
+    await content.getByRole('button', { name: 'Start' }).click();
+    // Inside the sub-flow: breadcrumb and the called Way's chart and steps.
+    const crumbs = page.getByRole('navigation', { name: 'Sub-flow' });
+    await expect(crumbs.getByRole('button', { name: 'Onboard a contractor' })).toBeVisible();
+    await expect(crumbs.getByRole('button', { name: WAY })).toBeVisible();
+    await content.getByRole('button', { name: 'Start' }).click();
+    await content.getByRole('button', { name: 'Desktop' }).click();
+    await expect(content.getByRole('heading', { name: 'Set up the desktop' })).toBeVisible();
+    // Back out to the first sub-flow step and forward again.
+    await content.getByRole('button', { name: 'Back' }).click();
+    await content.getByRole('button', { name: 'Desktop' }).click();
+    await content.getByRole('button', { name: 'Next' }).click();
+    // Returned to the parent and finished.
+    await expect(content.getByText('Complete')).toBeVisible();
+    await expect(crumbs).toHaveCount(0);
+    await expect(content.getByRole('listitem').filter({ hasText: 'Set up the desktop' })).toBeVisible();
+  });
 });

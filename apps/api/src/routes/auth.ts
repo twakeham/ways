@@ -44,7 +44,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   app.post(
     '/auth/login',
-    { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    { config: { rateLimit: { max: env.loginRateLimit, timeWindow: '1 minute' } } },
     async (req, reply) => {
       const body = parse(z.object({ email, password: z.string() }), req.body);
       const user = await prisma.user.findUnique({ where: { email: body.email } });

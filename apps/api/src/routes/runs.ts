@@ -12,6 +12,7 @@ import {
   runAdvance,
   runBack,
   runPreviousStep,
+  runHistory,
   type GraphSource,
 } from '@ways/engine';
 import { prisma } from '../db';
@@ -161,6 +162,7 @@ export async function runRoutes(app: FastifyInstance) {
       isOwner: run.userId === user.id,
       graph: state.way ? await displayGraph(src, state.way, run.way.layoutMode) : withLayoutMode(graph, run.way.layoutMode),
       trail: await callerTrail(src, state, run.way.title, run.way.layoutMode),
+      history: run.status === 'completed' ? await runHistory(src, state).catch(() => []) : [],
       state,
       previousStep: await runPreviousStep(src, state).catch(engineError),
       context: context(owner, run),
@@ -213,6 +215,7 @@ export async function runRoutes(app: FastifyInstance) {
       transitions: result.transitions,
       status: complete ? 'completed' : 'in_progress',
       previousStep: await runPreviousStep(src, result.state),
+      ...(complete ? { history: await runHistory(src, result.state).catch(() => []) } : {}),
       ...(await frameView(src, state, result.state, run)),
     };
   });

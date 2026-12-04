@@ -44,6 +44,8 @@ const server = spawn('npx tsx src/server.ts', {
     APP_URL: `http://localhost:${appPort}`,
     STORAGE_DRIVER: 'local',
     STORAGE_LOCAL_DIR: storageDir,
+    // The journeys sign in as several users many times a minute.
+    LOGIN_RATE_LIMIT: '200',
   },
 });
 
