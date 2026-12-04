@@ -153,6 +153,57 @@ describe('computeLayout', () => {
     }
   });
 
+  it('joins connections converging on a node at one level and keeps their labels apart', async () => {
+    // The "property type" shape: a routing decision inside a group whose default goes straight on, and two
+    // check decisions each sending "Yes" to the same step (in another group) and "No" to the same end.
+    const g = graph(
+      [
+        node('s', 'start'),
+        node('grp', 'group', { group: { collapsed: false } }),
+        node('route', 'decision', { parentId: 'grp' }),
+        node('ca', 'step', { parentId: 'grp' }),
+        node('a', 'decision', { parentId: 'grp' }),
+        node('cb', 'step', { parentId: 'grp' }),
+        node('b', 'decision', { parentId: 'grp' }),
+        node('grp2', 'group', { group: { collapsed: false } }),
+        node('yes', 'step', { parentId: 'grp2' }),
+        node('no', 'end'),
+        node('e', 'end'),
+      ],
+      [
+        edge('s', 'route'),
+        edge('route', 'yes', 'Residential'),
+        edge('route', 'ca', 'Non-residential'),
+        edge('route', 'cb', 'Apartment / business'),
+        edge('ca', 'a'),
+        edge('cb', 'b'),
+        edge('a', 'yes', 'Yes'),
+        edge('a', 'no', 'No or unclear'),
+        edge('b', 'yes', 'Yes please'),
+        edge('b', 'no', 'No'),
+        edge('yes', 'e'),
+      ],
+    );
+    const l = await computeLayout(g);
+    for (const target of ['yes', 'no']) {
+      const incoming = [...l.edges.values()].filter((r) => r.target === target && !r.hidden);
+      // Each connection's last horizontal run (its join into the trunk) is at the same height.
+      const joinYs = incoming.map((r) => {
+        const p = r.points;
+        let i = p.length - 1;
+        while (i > 0 && p[i - 1].x === p[p.length - 1].x) i--;
+        return i > 0 ? p[i].y : null;
+      });
+      expect(new Set(joinYs.filter((y) => y !== null)).size).toBe(1);
+    }
+    const labels = [...l.edges.values()].flatMap((r) => (r.label ? [r.label] : []));
+    for (let i = 0; i < labels.length; i++)
+      for (let j = i + 1; j < labels.length; j++) {
+        const [p, q] = [labels[i], labels[j]];
+        const overlap = p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h;
+        expect(overlap).toBe(false);
+      }
+  });
   describe('collapsed group bundling', () => {
     // A decision inside a collapsed group with three options: two lead to x, one to y.
     const bundledGraph = () =>
