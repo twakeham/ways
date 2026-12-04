@@ -55,7 +55,7 @@ A user may hold multiple roles. Folder-level permissions further restrict visibi
 | **Step** | Content-only step | Exactly one outgoing edge (unlabelled → "Next" button). |
 | **Decision** | Branch point | Mode **manual** (follower clicks an option; options = outgoing edge labels) or **automatic** (first edge whose condition evaluates true; a **default** edge is required). |
 | **Input** | Form-focused step | Defines input fields; values become variables. One outgoing edge. |
-| **Sub-flow** *(Phase 2)* | Calls another Way | References a Way (pinned version or "latest published at run start"). Follower enters, completes, returns. Optional input/output variable mapping. |
+| **Sub-flow** | Calls another Way, like a function call | References a Way; the **latest published version at the moment the follower enters** is used. Optional parameter mapping in and return-value mapping out (§5.7). Exits: one plain connection, or labelled connections matched to the called Way's End outcomes. |
 | **Group** | Visual container (subgraph) | Holds other nodes; collapsible; has a title and colour. Not visited by followers. Groups may nest. |
 | **Note** | Annotation | Canvas-only sticky note; never visited. |
 
@@ -105,8 +105,16 @@ Each Way has a **layout mode**, switchable in the editor toolbar. It is a **Way 
 - Exactly one Start; at least one End; all visitable nodes reachable from Start; every non-End visitable node has ≥1 outgoing edge.
 - Step/Input: exactly one outgoing edge. Manual Decision: ≥2 outgoing edges, all labelled, labels unique. Automatic Decision: exactly one default edge; all other edges have parseable conditions.
 - Conditions reference only defined variable keys (warning if a variable may be unset on some path).
-- Input keys unique; sub-flow references exist and are published; no sub-flow recursion cycles.
+- Input keys unique; sub-flow references exist and are published; no sub-flow recursion cycles (A → B → A); mappings that refer to a variable or outcome the called Way's latest version no longer has are **warnings**.
 - Errors block submission; warnings are shown but allowed.
+
+### 5.7 Sub-flows (function-call model)
+
+- **Choosing the Way**: the Sub-flow node's properties have a **Way picker** (search title/folder; published Ways only, not the Way itself) and an **Open** link. The node title defaults to the called Way's title (editable). The palette has a **Sub-flow** button; Mermaid `[[Title]]` imports as a Sub-flow node with no Way chosen (a validation error until one is picked).
+- **Parameters** (rows added on demand with **+ Add input**): pick a variable of one of the called Way's input fields, then its source — a **fixed value** (typed to the field: option list, number, …) or a **parent variable** (picked from the parent's input fields; warning on type mismatch). Supplied inputs are pre-answered and **locked** in the sub-flow ("Provided by <parent Way>"). Inputs not listed are asked of the follower as normal.
+- **Return values** (rows added with **+ Add return value**): pick a sub-flow variable or **`outcome`** (the End reached) and the parent variable to assign it to (existing or new name). New names become available to the parent's decision rules and `{{templates}}`. Unlisted variables stay private to the sub-flow.
+- **Exits**: one unlabelled connection (continue after the sub-flow), or several labelled connections; the properties list the called Way's End outcomes with **Create connections for outcomes**. On return, the connection whose label matches the outcome (case-insensitive) is taken automatically; with no match the follower chooses.
+- **Breaking changes** in the called Way never block its publishing; the parent shows validation warnings next time it's opened.
 
 ## 6. Step Content
 
@@ -233,7 +241,7 @@ Published Ways can require periodic re-approval.
   - Clicking an **unvisited** node opens a **read-only preview** of its content (clearly marked "Preview — not part of your run"), with a "Return to current step" action. Inputs/checklists are disabled in preview.
   - Groups are shown as containers; Notes hidden by default (toggle).
 - **Right panel: step content** — title, rendered content blocks, inputs, checklist, then navigation: **Back**, **Next** or **decision buttons**.
-- **Header**: Way title, version, progress indicator (steps visited), breadcrumb for sub-flows (Phase 2), Pause/Exit, Export.
+- **Header**: Way title, version, progress indicator (steps visited), breadcrumb for sub-flows, Pause/Exit, Export.
 - **Mobile** (< 768px): content full-width, flowchart in a slide-out drawer.
 
 ### 10.2 Behaviour
@@ -244,7 +252,12 @@ Published Ways can require periodic re-approval.
 - Automatic decisions resolve instantly and are shown in the path (with the rule that matched, for transparency).
 - Reaching an End node completes the run with its outcome. Completed runs are read-only; **Run again** starts a new run (optional prefill of matching inputs).
 - On back-navigation, entered values are kept and automatic decisions are re-evaluated (§16).
-- **Sub-flows** *(Phase 2)*: entering pushes a frame onto the run's call stack; left panel switches to the sub-flow chart with breadcrumb `Parent › Sub-flow`; End of sub-flow returns to the calling node's outgoing edge. Variables mapped in/out.
+- **Sub-flows**: reaching a Sub-flow node enters the called Way (its latest published version at that moment) — a frame is pushed onto the run's call stack, supplied parameters are filled in and locked, and the left chart switches to the sub-flow's chart with a breadcrumb `Parent › Sub-flow` (clicking a parent shows its chart read-only). Reaching one of the sub-flow's End nodes returns to the parent: return values are assigned, and the run continues along the matching exit (or the follower chooses). Rules:
+  - It's **one run**: My runs, resume, abandon and history cover the whole run; history shows sub-flow steps indented under the Sub-flow node.
+  - **Back crosses the boundary**: Back from the sub-flow's first step leaves it (its progress is discarded) to the parent step before; Back onto a completed Sub-flow node re-enters the sub-flow at its last step. Answers are kept.
+  - **Access**: anyone who can run the parent can run its sub-flows within that run, even without access to the called Way's folder.
+  - **Nesting**: sub-flows can call sub-flows, up to **5** deep; the breadcrumb shows the chain.
+  - Preview and Browse steps enter sub-flows the same way.
 - **Export** *(Phase 2)*: completed (or in-progress) run → PDF / Markdown summary: path taken, timestamps, inputs, checklist state, outcome.
 
 ## 11. Runs & Analytics
@@ -331,7 +344,7 @@ type FlowNode = {
   content?: ProseMirrorDoc;   // includes image/callout/checklist/input/attachment nodes
   decision?: { mode: 'manual' | 'automatic' };
   end?: { outcome: string };
-  subflow?: { wayId: string; version: number | 'latest'; inMap: Record<string,string>; outMap: Record<string,string> };
+  subflow?: { wayId: string; inputs: { key: string; source: 'value' | 'variable'; value: unknown }[]; outputs: { from: string; to: string }[] };
   group?: { collapsed: boolean; color?: string };
 };
 type FlowEdge = {
@@ -396,7 +409,7 @@ type FlowEdge = {
 4. Periodic review: intervals, due dates, responsible party, Start periodic review → approver sign-off (no new version when unchanged), reminders, badges, Admin → Review schedule.
 
 ### Phase 2
-Sub-flows (call/return, breadcrumb, variable mapping) · image annotation · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
+Sub-flows (call/return, breadcrumb, parameter & return-value mapping) *(in progress)* · image annotation · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
 
 ### Phase 3
 OIDC SSO · real-time co-editing (Yjs) · configurable N approvers · webhooks & public API (tokens).
