@@ -57,7 +57,8 @@ let appPromise: Promise<FastifyInstance> | null = null;
 export const getApp = () => (appPromise ??= buildApp().then(async (a) => (await a.ready(), a)));
 
 let seq = 0;
-export const unique = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++seq}`;
+// Test files run in parallel workers, each with its own `seq`, so add randomness to avoid clashes.
+export const unique = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}-${++seq}`;
 
 /** Returns an admin client, completing first-run setup if needed. */
 export async function adminClient(): Promise<Client> {
