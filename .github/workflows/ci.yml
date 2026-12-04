@@ -30,8 +30,17 @@ jobs:
       - name: Unit and API tests
         run: npm test
 
+      - name: Cache Playwright browser
+        id: pw-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      # The Ubuntu runner image already has Chrome's system libraries, so skip the (slow) apt install.
       - name: Install Playwright browser
-        run: npx playwright install --with-deps chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
 
       - name: End-to-end tests
         run: npm run test:e2e
