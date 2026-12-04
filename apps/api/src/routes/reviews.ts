@@ -8,6 +8,7 @@ import { isApprover, requireApprover, requireUser } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { approverIds, audit, notify } from '../lib/events';
 import { atLeast, folderLevels, loadWay } from '../lib/permissions';
+import { folderMap, responsibleName, reviewSchedule, type ReviewSettings } from '../lib/review';
 import { parse } from '../lib/validate';
 import { refreshSearchText } from './ways';
 
@@ -63,6 +64,7 @@ export async function reviewRoutes(app: FastifyInstance) {
       wayId: r.wayId,
       wayTitle: r.way.title,
       title: r.title,
+      kind: r.kind,
       status: r.status,
       note: r.note,
       comment: r.comment,
@@ -90,8 +92,27 @@ export async function reviewRoutes(app: FastifyInstance) {
     const names = new Map(
       (await prisma.user.findMany({ where: { id: { in: [review.submittedById, review.reviewerId ?? ''] } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]),
     );
+    // For settings changes: the settings in force now, and readable names for both sides.
+    let settingsChange = null;
+    if (review.kind === 'settings') {
+      const way = await prisma.way.findUniqueOrThrow({ where: { id: review.wayId } });
+      const folders = await folderMap();
+      const describe = async (s: ReviewSettings) => ({
+        ...s,
+        responsibleName: await responsibleName({ ownerId: way.ownerId, reviewResponsibleType: s.reviewResponsibleType, reviewResponsibleId: s.reviewResponsibleId }),
+        effectiveMonths: reviewSchedule({ ...way, reviewIntervalMonths: s.reviewIntervalMonths }, folders).effectiveMonths,
+      });
+      const proposed = review.settings as unknown as ReviewSettings & { previous?: ReviewSettings };
+      const inForce = { reviewIntervalMonths: way.reviewIntervalMonths, reviewResponsibleType: way.reviewResponsibleType as ReviewSettings['reviewResponsibleType'], reviewResponsibleId: way.reviewResponsibleId };
+      settingsChange = {
+        // Pending: compare with what's in force now; decided: with what was in force when submitted.
+        current: await describe(review.status === 'pending' ? inForce : (proposed.previous ?? inForce)),
+        proposed: await describe({ reviewIntervalMonths: proposed.reviewIntervalMonths, reviewResponsibleType: proposed.reviewResponsibleType, reviewResponsibleId: proposed.reviewResponsibleId }),
+      };
+    }
     return {
       ...review,
+      settingsChange,
       submittedByName: names.get(review.submittedById),
       reviewerName: review.reviewerId ? names.get(review.reviewerId) : null,
       baseGraph: base?.graph ?? null,
@@ -115,15 +136,30 @@ export async function reviewRoutes(app: FastifyInstance) {
     await loadWay(user, review.wayId);
     if (review.submittedById === user.id) throw forbidden('You cannot approve your own submission');
     const { comment } = parse(z.object({ comment: z.string().max(4000).optional() }), req.body ?? {});
+    const now = new Date();
+    if (review.kind === 'settings') {
+      const s = review.settings as unknown as ReviewSettings;
+      await prisma.$transaction([
+        prisma.way.update({
+          where: { id: review.wayId },
+          data: { reviewIntervalMonths: s.reviewIntervalMonths, reviewResponsibleType: s.reviewResponsibleType, reviewResponsibleId: s.reviewResponsibleId, reviewReminderKey: null },
+        }),
+        prisma.review.update({ where: { id }, data: { status: 'approved', reviewerId: user.id, comment: comment || null, decidedAt: now } }),
+      ]);
+      await notify([review.submittedById], 'review_approved', { reviewId: id, wayId: review.wayId, wayTitle: review.title, kind: 'settings', byName: user.name });
+      await audit(user.id, 'review.approved', 'way', review.wayId, { reviewId: id, kind: 'settings', settings: s });
+      return { version: null, settingsApplied: true };
+    }
     const number = await prisma.$transaction(async (tx) => {
       const way = await tx.way.findUniqueOrThrow({ where: { id: review.wayId } });
       const n = (way.latestVersion ?? 0) + 1;
       await tx.version.create({
         data: { wayId: way.id, number: n, title: review.title, graph: review.snapshot as Prisma.InputJsonValue, publishedById: user.id, submittedById: review.submittedById },
       });
-      await tx.way.update({ where: { id: way.id }, data: { latestVersion: n } });
+      // A new published version restarts the periodic-review cycle.
+      await tx.way.update({ where: { id: way.id }, data: { latestVersion: n, lastApprovedAt: now, reviewReminderKey: null } });
       await tx.draft.update({ where: { wayId: way.id }, data: { state: 'editing' } });
-      await tx.review.update({ where: { id }, data: { status: 'approved', reviewerId: user.id, comment: comment || null, decidedAt: new Date() } });
+      await tx.review.update({ where: { id }, data: { status: 'approved', reviewerId: user.id, comment: comment || null, decidedAt: now } });
       return n;
     });
     await refreshSearchText(review.wayId);
@@ -141,9 +177,10 @@ export async function reviewRoutes(app: FastifyInstance) {
     const { comment } = parse(z.object({ comment: z.string().trim().min(1, 'A comment is required when rejecting').max(4000) }), req.body ?? {});
     await prisma.$transaction([
       prisma.review.update({ where: { id }, data: { status: 'rejected', reviewerId: user.id, comment, decidedAt: new Date() } }),
-      prisma.draft.update({ where: { wayId: review.wayId }, data: { state: 'editing' } }),
+      // Settings changes don't lock the draft, so there's nothing to unlock.
+      ...(review.kind === 'settings' ? [] : [prisma.draft.update({ where: { wayId: review.wayId }, data: { state: 'editing' } })]),
     ]);
-    await notify([review.submittedById], 'review_rejected', { reviewId: id, wayId: review.wayId, wayTitle: review.title, comment, byName: user.name });
+    await notify([review.submittedById], 'review_rejected', { reviewId: id, wayId: review.wayId, wayTitle: review.title, comment, byName: user.name, kind: review.kind });
     await audit(user.id, 'review.rejected', 'way', review.wayId, { reviewId: id, comment });
     return { ok: true };
   });
@@ -156,7 +193,7 @@ export async function reviewRoutes(app: FastifyInstance) {
     if (review.submittedById !== user.id && !atLeast(level, 'edit')) throw forbidden();
     await prisma.$transaction([
       prisma.review.update({ where: { id }, data: { status: 'withdrawn', decidedAt: new Date() } }),
-      prisma.draft.update({ where: { wayId: review.wayId }, data: { state: 'editing' } }),
+      ...(review.kind === 'settings' ? [] : [prisma.draft.update({ where: { wayId: review.wayId }, data: { state: 'editing' } })]),
     ]);
     await audit(user.id, 'review.withdrawn', 'way', review.wayId, { reviewId: id });
     return { ok: true };

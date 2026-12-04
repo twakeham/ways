@@ -105,6 +105,15 @@ model Way {
   status        String    @default("active") // active | archived
   latestVersion Int?
   searchText    String    @default("")
+  /// Periodic review interval: null = use the folder default, 0 = no periodic review.
+  reviewIntervalMonths  Int?
+  /// Who must start the periodic review: owner | user | group (reviewResponsibleId for user/group).
+  reviewResponsibleType String    @default("owner")
+  reviewResponsibleId   String?
+  /// Last approval: a newly published version or a periodic-review sign-off. The due date counts from here.
+  lastApprovedAt        DateTime?
+  /// Identifies the last reminder sent for the current review cycle (avoids duplicates).
+  reviewReminderKey     String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -163,8 +172,12 @@ model Review {
   id                String    @id @default(cuid())
   wayId             String
   way               Way       @relation(fields: [wayId], references: [id], onDelete: Cascade)
+  /// change = draft edits; periodic = periodic review (may have no changes); settings = review-settings change.
+  kind              String    @default("change")
   baseVersionNumber Int?
   snapshot          Json
+  /// For kind=settings: the proposed { reviewIntervalMonths, reviewResponsibleType, reviewResponsibleId }.
+  settings          Json?
   title             String
   submittedById     String
   note              String    @default("")

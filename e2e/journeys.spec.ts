@@ -183,6 +183,25 @@ test.describe.serial('Phase 1 journeys', () => {
     await expect(page.getByText('Published as v1')).toBeVisible();
   });
 
+  test('author sets a periodic review interval, which applies once an approver approves', async ({ browser }) => {
+    const author = await signIn(browser, 'author');
+    await author.getByRole('link', { name: new RegExp(WAY) }).click();
+    await author.getByLabel('Review interval').selectOption({ label: 'Every 1 year' });
+    await author.getByRole('button', { name: 'Request change' }).click();
+    await expect(author.getByText('A change to these settings is awaiting approval')).toBeVisible();
+
+    const approver = await signIn(browser, 'approver');
+    await approver.getByRole('link', { name: /Reviews/ }).click();
+    await approver.getByRole('link', { name: new RegExp(`${WAY}.*Review settings`) }).click();
+    await expect(approver.getByRole('cell', { name: 'Every 1 year' })).toBeVisible();
+    await approver.getByRole('button', { name: 'Approve change' }).click();
+    await expect(approver.getByText('Review settings updated')).toBeVisible();
+
+    await author.reload();
+    await expect(author.getByText(/Every 1 year · last approved .* · next due/)).toBeVisible();
+    await expect(author.getByText('Reviewed', { exact: true }).first()).toBeVisible();
+  });
+
   test('follower finds, runs, resumes and completes the Way', async ({ browser }) => {
     const page = await signIn(browser, 'follower');
     // Restricted folder is invisible; IT is visible.

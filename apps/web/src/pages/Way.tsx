@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, Download, Eye, FlaskConical, Lock, Pencil, Play, PlayCircle, Settings2 } from 'lucide-react';
-import { get, post, patch, del, errorMessage } from '../lib/api';
+import { Archive, ArchiveRestore, Download, Eye, FlaskConical, Lock, Pencil, Play, PlayCircle } from 'lucide-react';
+import { get, post, del, errorMessage } from '../lib/api';
 import { formatDate, timeAgo } from '../lib/utils';
-import { Badge, Button, Card, ErrorBox, Field, Input, Modal, PageLoading, Select, Tabs, Textarea, useToast } from '../components/ui';
-import { useFolders } from './Library';
+import { Badge, Button, Card, ErrorBox, PageLoading, Select, Tabs, useToast } from '../components/ui';
+import { ReviewStateBadge, WayDetailsPanel, type ResponsibleType, type WayReview } from './WayDetailsPanel';
 
 export interface WayDetail {
   id: string;
@@ -14,10 +14,13 @@ export interface WayDetail {
   folderId: string;
   status: string;
   latestVersion: number | null;
+  ownerId: string;
   ownerName: string;
   tags: string[];
   level: string;
   canEdit: boolean;
+  review: WayReview;
+  pendingSettingsReview: { id: string; settings: { reviewIntervalMonths: number | null; reviewResponsibleType: ResponsibleType; reviewResponsibleId: string | null } } | null;
   versions: { number: number; title: string; publishedAt: string; publishedByName: string; submittedByName: string }[];
   draft?: { state: string; updatedAt: string; lock: { userId: string; userName: string } | null };
   pendingReview: { id: string } | null;
@@ -32,7 +35,6 @@ export function WayPage() {
   const q = useQuery({ queryKey: ['way', wayId], queryFn: () => get<WayDetail>(`/ways/${wayId}`) });
   const myRuns = useQuery({ queryKey: ['runs', 'way', wayId], queryFn: () => get<any[]>(`/runs?wayId=${wayId}`) });
   const [tab, setTab] = useState<'versions' | 'runs' | 'reviews'>('versions');
-  const [editing, setEditing] = useState(false);
   const [starting, setStarting] = useState(false);
 
   if (q.isLoading) return <PageLoading />;
@@ -72,10 +74,12 @@ export function WayPage() {
             {way.latestVersion ? <Badge color="green">v{way.latestVersion}</Badge> : <Badge color="amber">Unpublished</Badge>}
             {way.status === 'archived' && <Badge>Archived</Badge>}
             {inReview && <Badge color="blue">In review</Badge>}
+            {way.canEdit && <ReviewStateBadge review={way.review} />}
           </div>
           {way.description && <p className="mt-2 text-slate-600 dark:text-slate-300">{way.description}</p>}
-          <div className="mt-2 flex flex-wrap gap-1.5 text-xs text-slate-500">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
             <span>Owner: {way.ownerName}</span>
+            {way.review.lastApprovedAt && <span>· Last reviewed {formatDate(way.review.lastApprovedAt)}</span>}
             {way.tags.map((t) => (
               <Badge key={t}>{t}</Badge>
             ))}
@@ -124,9 +128,6 @@ export function WayPage() {
             <Button variant="outline" onClick={() => nav(`/w/${way.id}/preview`)}>
               <FlaskConical className="h-4 w-4" /> Preview draft
             </Button>
-            <Button variant="outline" onClick={() => setEditing(true)}>
-              <Settings2 className="h-4 w-4" /> Details
-            </Button>
             <ExportMenu way={way} />
             <Button variant="ghost" onClick={archive}>
               {way.status === 'archived' ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
@@ -157,6 +158,7 @@ export function WayPage() {
               </div>
             )}
           </div>
+          <WayDetailsPanel way={way} />
         </Card>
       )}
 
@@ -185,8 +187,6 @@ export function WayPage() {
           </Card>
         )
       )}
-
-      {editing && <DetailsDialog way={way} onClose={() => setEditing(false)} />}
     </div>
   );
 }
@@ -340,6 +340,7 @@ function ReviewHistory({ wayId }: { wayId: string }) {
         <Link key={r.id} to={`/reviews/${r.id}`} className="block rounded-lg border border-slate-200 p-3 text-sm hover:border-accent dark:border-slate-800">
           <div className="flex items-center gap-2">
             <ReviewStatus status={r.status} />
+            {r.kind === 'settings' && <Badge color="blue">Review settings</Badge>}
             <span>Submitted by {r.submittedByName}</span>
             <span className="ml-auto text-xs text-slate-500">{formatDate(r.createdAt)}</span>
           </div>
@@ -361,45 +362,3 @@ export function ReviewStatus({ status }: { status: string }) {
   return <Badge color={c}>{l}</Badge>;
 }
 
-function DetailsDialog({ way, onClose }: { way: WayDetail; onClose: () => void }) {
-  const qc = useQueryClient();
-  const folders = useFolders();
-  const [f, setF] = useState({ title: way.title, description: way.description, tags: way.tags.join(', '), folderId: way.folderId });
-  const [error, setError] = useState<unknown>(null);
-  useEffect(() => setError(null), [f]);
-  const save = async () => {
-    try {
-      await patch(`/ways/${way.id}`, { ...f, tags: f.tags.split(',').map((t) => t.trim()).filter(Boolean) });
-      await qc.invalidateQueries();
-      onClose();
-    } catch (e) {
-      setError(e);
-    }
-  };
-  return (
-    <Modal open onClose={onClose} title="Way details" footer={<Button onClick={save}>Save</Button>}>
-      <Field label="Title">
-        <Input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} />
-      </Field>
-      <Field label="Description">
-        <Textarea value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
-      </Field>
-      <Field label="Folder">
-        <Select value={f.folderId} onChange={(e) => setF({ ...f, folderId: e.target.value })}>
-          {folders.data
-            ?.filter((x) => x.level !== 'view')
-            .map((x) => (
-              <option key={x.id} value={x.id}>
-                {x.name}
-              </option>
-            ))}
-        </Select>
-      </Field>
-      <Field label="Tags" hint="Comma separated">
-        <Input value={f.tags} onChange={(e) => setF({ ...f, tags: e.target.value })} />
-      </Field>
-      <p className="text-xs text-slate-500">Details update immediately and do not require review.</p>
-      <ErrorBox error={error} />
-    </Modal>
-  );
-}

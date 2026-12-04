@@ -12,6 +12,7 @@ import { FlowChart } from '../flow/FlowChart';
 import type { RFEdge, WayNodeData } from '../flow/convert';
 import { ContentRenderer } from '../content/ContentRenderer';
 import { ReviewStatus } from './Way';
+import { describeInterval } from '../components/folders';
 
 export function ReviewsPage() {
   const { isApprover } = useSession();
@@ -38,7 +39,11 @@ export function ReviewsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium">{r.wayTitle}</span>
                 <ReviewStatus status={r.status} />
-                <Badge>{r.baseVersionNumber ? `v${r.baseVersionNumber} → v${r.baseVersionNumber + 1}` : 'First version'}</Badge>
+                {r.kind === 'settings' ? (
+                  <Badge color="blue">Review settings</Badge>
+                ) : (
+                  <Badge>{r.baseVersionNumber ? `v${r.baseVersionNumber} → v${r.baseVersionNumber + 1}` : 'First version'}</Badge>
+                )}
                 <span className="ml-auto text-xs text-slate-500">
                   by {r.submittedByName} · {formatDate(r.createdAt)}
                 </span>
@@ -92,7 +97,7 @@ export function ReviewDetailPage() {
 
   const data = q.data;
   const base: FlowGraph | null = data?.baseGraph ?? null;
-  const next: FlowGraph | undefined = data?.snapshot;
+  const next: FlowGraph | undefined = data?.kind === 'settings' ? undefined : data?.snapshot;
   const diff = useMemo(() => (next ? diffGraphs(base, next) : null), [base, next]);
   const overlay = useMemo(() => (next && diff ? overlayGraph(base, next, diff) : null), [base, next, diff]);
   const kinds = useMemo(() => new Map([...(diff?.nodes ?? []).map((n) => [n.id, n.kind] as const)]), [diff]);
@@ -110,6 +115,7 @@ export function ReviewDetailPage() {
 
   if (q.isLoading) return <PageLoading />;
   if (q.error) return <div className="p-6"><ErrorBox error={q.error} /></div>;
+  if (data?.kind === 'settings') return <SettingsReview data={data} />;
   if (!data || !diff || !overlay) return null;
 
   const decide = async (action: 'approve' | 'reject' | 'withdraw') => {
@@ -279,6 +285,105 @@ export function ReviewDetailPage() {
           )}
         </aside>
       </div>
+    </div>
+  );
+}
+
+interface SettingsSide {
+  reviewIntervalMonths: number | null;
+  effectiveMonths: number;
+  reviewResponsibleType: 'owner' | 'user' | 'group';
+  responsibleName: string;
+}
+
+const intervalText = (s: SettingsSide) =>
+  s.reviewIntervalMonths == null ? `Folder default (${s.effectiveMonths ? describeInterval(s.effectiveMonths).toLowerCase() : 'none'})` : describeInterval(s.reviewIntervalMonths);
+const responsibleText = (s: SettingsSide) => (s.reviewResponsibleType === 'owner' ? `${s.responsibleName} (the owner)` : s.reviewResponsibleType === 'group' ? `${s.responsibleName} (group)` : s.responsibleName);
+
+/** Review screen for a periodic-review settings change: current vs proposed, then approve or reject. */
+function SettingsReview({ data }: { data: any }) {
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const { user } = useSession();
+  const [comment, setComment] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const { current, proposed } = data.settingsChange as { current: SettingsSide; proposed: SettingsSide };
+  const decide = async (action: 'approve' | 'reject' | 'withdraw') => {
+    setBusy(action);
+    try {
+      await post(`/reviews/${data.id}/${action}`, action === 'withdraw' ? {} : { comment });
+      toast(action === 'approve' ? 'Review settings updated' : action === 'reject' ? 'Change rejected' : 'Change withdrawn', 'success');
+      await qc.invalidateQueries();
+      nav(action === 'withdraw' ? `/w/${data.wayId}` : '/reviews');
+    } catch (e) {
+      toast(errorMessage(e), 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+  const rows: [string, string, string][] = [
+    ['Review interval', intervalText(current), intervalText(proposed)],
+    ['Responsible', responsibleText(current), responsibleText(proposed)],
+  ];
+  return (
+    <div className="mx-auto max-w-3xl p-4 md:p-8">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <Link to={`/w/${data.wayId}`} className="text-lg font-semibold hover:underline">
+          {data.title}
+        </Link>
+        <ReviewStatus status={data.status} />
+        <Badge color="blue">Review settings</Badge>
+        <span className="text-sm text-slate-500">
+          Submitted by {data.submittedByName} · {formatDate(data.createdAt)}
+        </span>
+      </div>
+      {data.note && <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">“{data.note}”</p>}
+      {data.status !== 'pending' && data.comment && (
+        <p className="mb-3 text-sm">
+          <strong>{data.reviewerName}:</strong> {data.comment}
+        </p>
+      )}
+      <Card className="mb-4 overflow-hidden">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 text-left text-xs uppercase text-slate-500 dark:bg-slate-800/50">
+            <tr>
+              <th className="px-3 py-2">Setting</th>
+              <th className="px-3 py-2">{data.status === 'approved' ? 'Before' : 'Current'}</th>
+              <th className="px-3 py-2">Proposed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([label, a, b]) => (
+              <tr key={label} className="border-t border-slate-200 dark:border-slate-800">
+                <td className="px-3 py-2 font-medium">{label}</td>
+                <td className={cn('px-3 py-2', a !== b && 'text-red-700 line-through dark:text-red-400')}>{a}</td>
+                <td className={cn('px-3 py-2', a !== b && 'font-medium text-emerald-700 dark:text-emerald-400')}>{b}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Card>
+      {data.canDecide && (
+        <Card className="mb-4 p-3">
+          <h3 className="mb-2 text-sm font-semibold">Your decision</h3>
+          <Textarea placeholder="Comment (required when rejecting)" value={comment} onChange={(e) => setComment(e.target.value)} />
+          <div className="mt-2 flex gap-2">
+            <Button onClick={() => decide('approve')} loading={busy === 'approve'} className="flex-1">
+              <CheckCircle2 className="h-4 w-4" /> Approve change
+            </Button>
+            <Button variant="danger" onClick={() => decide('reject')} loading={busy === 'reject'} disabled={!comment.trim()} className="flex-1">
+              <XCircle className="h-4 w-4" /> Reject
+            </Button>
+          </div>
+        </Card>
+      )}
+      {data.status === 'pending' && data.submittedById === user?.id && <p className="mb-3 rounded-md bg-slate-100 p-2 text-sm dark:bg-slate-800">You submitted this — another approver must review it.</p>}
+      {data.canWithdraw && (
+        <Button variant="outline" size="sm" onClick={() => decide('withdraw')} loading={busy === 'withdraw'}>
+          Withdraw change
+        </Button>
+      )}
     </div>
   );
 }

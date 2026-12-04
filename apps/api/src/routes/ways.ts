@@ -5,8 +5,9 @@ import { emptyGraph, flowGraphSchema, type FlowGraph } from '@ways/schema';
 import { exportMermaid, graphAssetIds, graphToText, importMermaid, validateGraph } from '@ways/engine';
 import { prisma } from '../db';
 import { type AuthUser, isAdmin, requireUser } from '../lib/auth';
-import { conflict, forbidden, notFound } from '../lib/errors';
-import { audit, notify } from '../lib/events';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { approverIds, audit, notify } from '../lib/events';
+import { folderMap, RESPONSIBLE_TYPES, responsibleName, reviewSchedule } from '../lib/review';
 import { atLeast, canViewWay, folderAccess, loadWay, requireFolder } from '../lib/permissions';
 import { storage } from '../lib/storage';
 import { parse } from '../lib/validate';
@@ -137,16 +138,20 @@ export async function wayRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const { way, level } = await loadWay(user, id);
     const canEdit = atLeast(level, 'edit');
-    const [tags, owner, versions, draft, pendingReview, lastReview] = await Promise.all([
+    const [tags, owner, versions, draft, pendingReviews, lastReview, folders, responsible] = await Promise.all([
       prisma.wayTag.findMany({ where: { wayId: id }, include: { tag: true } }),
       prisma.user.findUnique({ where: { id: way.ownerId }, select: { name: true } }),
       prisma.version.findMany({ where: { wayId: id }, orderBy: { number: 'desc' }, select: { number: true, title: true, publishedAt: true, publishedById: true, submittedById: true } }),
       canEdit ? prisma.draft.findUnique({ where: { wayId: id } }) : null,
-      prisma.review.findFirst({ where: { wayId: id, status: 'pending' }, select: { id: true, submittedById: true, createdAt: true } }),
-      canEdit ? prisma.review.findFirst({ where: { wayId: id, status: { in: ['approved', 'rejected'] } }, orderBy: { decidedAt: 'desc' } }) : null,
+      prisma.review.findMany({ where: { wayId: id, status: 'pending' }, select: { id: true, kind: true, settings: true, submittedById: true, createdAt: true } }),
+      canEdit ? prisma.review.findFirst({ where: { wayId: id, kind: { not: 'settings' }, status: { in: ['approved', 'rejected'] } }, orderBy: { decidedAt: 'desc' } }) : null,
+      folderMap(),
+      responsibleName(way),
     ]);
     const userIds = [...new Set([...versions.flatMap((v) => [v.publishedById, v.submittedById]), draft?.lockedById, lastReview?.reviewerId].filter(Boolean) as string[])];
     const names = new Map((await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
+    const schedule = reviewSchedule(way, folders);
+    const pendingSettings = pendingReviews.find((r) => r.kind === 'settings');
     return {
       id: way.id,
       title: way.title,
@@ -159,6 +164,12 @@ export async function wayRoutes(app: FastifyInstance) {
       tags: tags.map((t) => t.tag.name),
       level,
       canEdit,
+      review: {
+        ...schedule,
+        responsibleType: way.reviewResponsibleType,
+        responsibleId: way.reviewResponsibleId,
+        responsibleName: responsible,
+      },
       versions: versions.map((v) => ({ ...v, publishedByName: names.get(v.publishedById), submittedByName: names.get(v.submittedById) })),
       draft: draft
         ? {
@@ -167,7 +178,8 @@ export async function wayRoutes(app: FastifyInstance) {
             lock: lockActive(draft) ? { userId: draft.lockedById, userName: names.get(draft.lockedById!), expiresAt: draft.lockExpiresAt } : null,
           }
         : undefined,
-      pendingReview,
+      pendingReview: pendingReviews.find((r) => r.kind !== 'settings') ?? null,
+      pendingSettingsReview: pendingSettings ? { id: pendingSettings.id, settings: pendingSettings.settings } : null,
       lastDecision: lastReview
         ? { status: lastReview.status, comment: lastReview.comment, reviewerName: names.get(lastReview.reviewerId ?? ''), decidedAt: lastReview.decidedAt, reviewId: lastReview.id }
         : null,
@@ -184,15 +196,64 @@ export async function wayRoutes(app: FastifyInstance) {
         description: z.string().max(2000).optional(),
         tags: z.array(z.string()).optional(),
         folderId: z.string().optional(),
+        ownerId: z.string().optional(),
       }),
       req.body,
     );
     if (body.folderId) await requireFolder(user, body.folderId, 'edit');
-    await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId } });
+    if (body.ownerId && !(await prisma.user.count({ where: { id: body.ownerId, disabledAt: null } }))) throw badRequest('Owner not found');
+    await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId, ownerId: body.ownerId } });
     if (body.tags) await setTags(id, body.tags);
     await refreshSearchText(id);
     await audit(user.id, 'way.updated', 'way', id, body);
     return { ok: true };
+  });
+
+  /** Proposes new periodic-review settings; they apply only once an approver approves (no self-approval). */
+  app.post('/ways/:id/review-settings', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    const { way } = await loadWay(user, id, 'edit');
+    const body = parse(
+      z.object({
+        reviewIntervalMonths: z.number().int().min(0).max(120).nullable(),
+        reviewResponsibleType: z.enum(RESPONSIBLE_TYPES),
+        reviewResponsibleId: z.string().nullable().default(null),
+        note: z.string().max(4000).default(''),
+      }),
+      req.body,
+    );
+    const settings = { ...body, reviewResponsibleId: body.reviewResponsibleType === 'owner' ? null : body.reviewResponsibleId };
+    delete (settings as { note?: string }).note;
+    if (settings.reviewResponsibleType === 'user' && !(await prisma.user.count({ where: { id: settings.reviewResponsibleId ?? '', disabledAt: null } })))
+      throw badRequest('Choose the responsible user');
+    if (settings.reviewResponsibleType === 'group' && !(await prisma.userGroup.count({ where: { id: settings.reviewResponsibleId ?? '' } }))) throw badRequest('Choose the responsible group');
+    if (
+      settings.reviewIntervalMonths === way.reviewIntervalMonths &&
+      settings.reviewResponsibleType === way.reviewResponsibleType &&
+      settings.reviewResponsibleId === way.reviewResponsibleId
+    )
+      throw badRequest('These are already the review settings');
+    if (await prisma.review.count({ where: { wayId: id, kind: 'settings', status: 'pending' } })) throw conflict('A review-settings change is already awaiting approval');
+    const review = await prisma.review.create({
+      data: {
+        wayId: id,
+        kind: 'settings',
+        baseVersionNumber: way.latestVersion,
+        snapshot: {},
+        // Keep the settings in force at submission so a decided review still shows what changed.
+        settings: {
+          ...settings,
+          previous: { reviewIntervalMonths: way.reviewIntervalMonths, reviewResponsibleType: way.reviewResponsibleType, reviewResponsibleId: way.reviewResponsibleId },
+        } as unknown as Prisma.InputJsonValue,
+        title: way.title,
+        submittedById: user.id,
+        note: body.note,
+      },
+    });
+    await notify((await approverIds()).filter((a) => a !== user.id), 'review_submitted', { reviewId: review.id, wayId: id, wayTitle: way.title, byName: user.name, kind: 'settings' });
+    await audit(user.id, 'review.submitted', 'way', id, { reviewId: review.id, kind: 'settings', settings });
+    return { id: review.id };
   });
 
   app.post('/ways/:id/archive', async (req) => {
