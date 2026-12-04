@@ -16,7 +16,7 @@ Typical uses: onboarding, IT troubleshooting, SOPs, compliance procedures.
 | Role | Capabilities |
 |---|---|
 | **Follower** | Browse/search published Ways they can access; start, pause, resume, and export runs. |
-| **Author** | Everything a Follower can do + create/edit drafts, submit for review, view run history/analytics for Ways they own. |
+| **Author** | Everything a Follower can do + create/edit drafts, submit for review, view run history/analytics for Ways they own. Can edit in folders where authors have edit access (the default) — and anyone, Author role or not, can create/edit Ways in folders where they or one of their groups are granted *Create & edit* (§7). |
 | **Approver** | Review submitted drafts, approve (publish) or reject with comments. Cannot approve own submissions. |
 | **Admin** | All of the above + user management, folder permissions, system settings. Admins are implicitly Approvers. |
 
@@ -128,12 +128,25 @@ Assets are stored via the storage driver (local disk by default, optional S3) an
 
 ## 7. Organisation, Search & Access
 
-- **Folders** (nested) and **tags**.
-- **Per-folder permissions**: grants to users, groups, or everyone with level `view` / `edit` / `manage`. Grants are additive from a folder up through its ancestors; a folder can **break inheritance**, in which case only its own grants (and those of descendants) apply. If the chain reaches the top without a break, the default applies: everyone can view, authors can edit. `edit`/`manage` only take effect for users with the Author role. Admins can manage everything.
+- **Folders** (nested to any depth) and **tags**.
+- Each folder has a **name**, short **description**, square **icon** (uploaded image; fallback: coloured tile with a generic icon — used later by a visual process browser), an **owner**, an optional **default periodic-review interval** (§9.1, inherited by subfolders), and permissions.
+- **Folder administration** (*Admin → Folders*): tree view; create folder/subfolder, rename, edit description/icon/owner/review default, set permissions, drag to move under another folder or reorder among siblings, **archive** (hides the folder, its subfolders and their Ways; in-progress runs can complete) and **restore**. Admins can administer every folder; a folder's **owner** and its **managers** can administer that folder and its subtree (including creating subfolders). The Library sidebar keeps its quick "new folder/subfolder" and permissions shortcuts.
+- **Per-folder permissions**, presented as three sections, each listing users, groups or everyone:
+  1. **View & run** Ways.
+  2. **Create & edit** Ways — membership alone is enough (no Author role needed).
+  3. **Manage** the folder (the owner always can): rename, icon, subfolders, permissions, archive.
+  Higher sections include the lower ones. Grants are additive from a folder up through its ancestors; a folder can **break inheritance** ("Don't inherit from parent"), in which case only its own grants (and those of descendants) apply. If the chain reaches the top without a break, the default applies: everyone can view, users with the Author role can create & edit. Admins can manage everything.
 - Approvers can open unpublished Ways in folders they can view (needed to review them).
 - Followers see only **published** Ways in folders they can view.
 - **Full-text search** (PostgreSQL `tsvector`) over title, description, tags, and published step content; results filtered by permission.
 - **Deep links**: `/w/{wayId}` (start or resume), `/w/{wayId}/v/{version}`, `/w/{wayId}/step/{nodeId}` (preview a specific step).
+
+### 7.1 Way details (Authoring panel)
+
+The Way page's Authoring panel shows the Way's details inline (replacing the Details dialog):
+- Title, description, folder, tags, owner — editable by anyone with Create & edit on the folder; take effect immediately (no approval), audited.
+- **Review** block: interval (*Use folder default (N months)* / N months / *No periodic review*), responsible party (the **owner** by default, or a named **user**, or a **group** — any member can act), read-only status (last approved, next due, *Due soon* / *Overdue* badge), and **Start periodic review** (§9.1). Changes to the interval or responsible party are submitted as a **settings-change review** and take effect only once an approver approves (no self-approval).
+- Followers see a read-only summary: description, tags, owner, last reviewed date.
 
 ## 8. Authoring Experience
 
@@ -188,6 +201,20 @@ Draft ──submit──▶ In Review ──approve──▶ Published vN (immut
 - **Unpublish/Archive**: Admin/Author with manage permission can archive a Way (hidden from followers; in-progress runs can complete).
 - **Notifications**: in-app (bell) in Phase 1; email in Phase 2. Events: submitted, approved, rejected, mention, lock broken.
 - Full **audit log** of workflow events (who, what, when).
+
+### 9.1 Periodic review
+
+Published Ways can require periodic re-approval.
+- **Interval**: a folder may set a default (e.g. 3/6/12/24 months or a custom number of months, or none), inherited by subfolders; a Way may override it (any number of months, or *No periodic review*). Changing a Way's interval/responsible party needs approval (§7.1).
+- **Due date** = last approval (a newly published version *or* a periodic-review sign-off) + interval.
+- **Responsible party**: the Way's owner by default, or a named user, or a group (any member).
+- **Completing a review**: the responsible party clicks **Start periodic review** and either submits unchanged (with a note, e.g. "Reviewed — still accurate") or edits the draft first and submits. It appears in Reviews tagged **Periodic review**. An approver must sign off even when nothing changed:
+  - no changes → the approver sees "No changes since vN" and **signs off**: no new version; the sign-off is recorded in the Way's history and resets the due date;
+  - changes → normal visual diff; approving publishes vN+1 and resets the due date;
+  - reject → comment required; the Way stays due/overdue until a later submission is approved. No self-approval.
+- **Reminders** (in-app now, email once Phase 2 email lands) to the responsible party: N days before due (admin setting, default **30**), on the due date, and weekly while overdue.
+- **Visibility**: *Review due soon* / *Review overdue* badges on the Way and in the Library for authors, approvers and admins. Overdue Ways are **not blocked** and followers are not told.
+- **Admin → Review schedule**: every Way under periodic review with responsible party, last approved, next due and status; filter to due soon / overdue.
 
 ## 10. Runner (Follower) Experience
 
@@ -357,6 +384,12 @@ type FlowEdge = {
 9. Edit locking; in-app notifications; audit log.
 10. Branding settings (name, logo, accent colour), light/dark mode; run retention setting and nightly cleanup job.
 
+### Phase 1b — Governance & administration
+1. Admin → Folders: nested folder tree with owner, description, icon, default review interval, archive/restore, drag to move/reorder; owners/managers administer their subtree.
+2. Folder permissions as View & run / Create & edit / Manage for users, groups or everyone (group membership enough to edit), additive inheritance with break.
+3. Way details inline on the Authoring panel; review settings changes via settings-change review.
+4. Periodic review: intervals, due dates, responsible party, Start periodic review → approver sign-off (no new version when unchanged), reminders, badges, Admin → Review schedule.
+
 ### Phase 2
 Sub-flows (call/return, breadcrumb, variable mapping) · image annotation · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
 
@@ -383,3 +416,7 @@ OIDC SSO · real-time co-editing (Yjs) · configurable N approvers · webhooks &
 | Back-navigation values | Previously entered values are **kept** (prefilled when moving forward again). Automatic decisions are **re-evaluated** with current values. Run summary/export includes only values captured on nodes in the **final path**. |
 | Retention | Data kept **indefinitely** by default. Admin setting: retention days for completed/abandoned runs (blank = forever); nightly job purges expired runs and their events. Assets referenced by any Version are retained (including archived Ways). Draft assets not referenced by the draft or any version are purged after **7 days**. |
 | Branding | **Phase 1**: Admin sets app name, logo, and accent colour; light/dark mode follows system preference with a user toggle. Custom CSS deferred. |
+| Periodic review | Every periodic review needs an **approver's sign-off**, even with no changes (sign-off creates no new version). Interval: folder default (inherited) with per-Way override; due = last approval + interval; responsible = owner, a named user, or a group. Reminders start **30 days** before due (admin setting). Overdue Ways are **not blocked** and followers aren't told. |
+| Way details | Shown inline on the Authoring panel. Title/description/folder/tags/owner take effect immediately; review interval/responsible changes need approval (settings-change review). |
+| Folders | Nested; owner, description, square **icon**; **archive** instead of delete (folder, subfolders and their Ways hidden; restorable). Owners and managers administer their subtree. |
+| Folder permissions | Three sections — View & run / Create & edit / Manage — for users, groups or everyone; **group membership alone grants editing** (no Author role needed); additive inheritance with an opt-out. |
