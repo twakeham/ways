@@ -21,13 +21,14 @@ declare module 'vitest' {
 }
 
 export default async function setup(project: TestProject) {
-  const pg = new EmbeddedPostgres({ databaseDir: dataDir, user: 'postgres', password: 'postgres', port, persistent: true, onLog: () => {} });
+  const pg = new EmbeddedPostgres({ databaseDir: dataDir, user: 'postgres', password: 'postgres', port, persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {} });
   if (!existsSync(path.join(dataDir, 'PG_VERSION'))) await pg.initialise();
   await pg.start();
   const client = pg.getPgClient();
   await client.connect();
   await client.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await client.query(`CREATE DATABASE ${dbName}`);
+  // Always UTF-8 (on Windows, initdb's default follows the system code page).
+  await client.query(`CREATE DATABASE ${dbName} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'`);
   await client.end();
 
   const databaseUrl = `postgresql://postgres:postgres@localhost:${port}/${dbName}`;

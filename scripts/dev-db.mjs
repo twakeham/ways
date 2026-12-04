@@ -24,6 +24,8 @@ const pg = new EmbeddedPostgres({
   password: 'postgres',
   port,
   persistent: true,
+  // On Windows initdb otherwise follows the system code page (e.g. WIN1252), which can't store all text.
+  initdbFlags: ['--encoding=UTF8', '--locale=C'],
   onLog: () => {},
 });
 
@@ -37,12 +39,16 @@ if (external) {
     await pg.initialise();
   }
   await pg.start();
-  try {
-    await pg.createDatabase('ways');
+  const client = pg.getPgClient();
+  await client.connect();
+  const exists = (await client.query("SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = 'ways'")).rows[0];
+  if (!exists) {
+    await client.query("CREATE DATABASE ways TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'");
     console.log('[db] Created database "ways"');
-  } catch {
-    /* already exists */
+  } else if (exists.enc !== 'UTF8') {
+    console.warn(`[db] WARNING: database "ways" uses ${exists.enc}, so some characters (→, emoji, …) can't be saved. Run: npm run db:utf8`);
   }
+  await client.end();
 }
 
 const migrate = process.argv.includes('--no-migrate')

@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "concurrently -k -n db,api,web -c blue,green,magenta \"npm run db\" \"npm run dev -w @ways/api\" \"npm run dev -w @ways/web\"",
     "db": "node scripts/dev-db.mjs",
+    "db:utf8": "node scripts/dev-db-utf8.mjs",
     "db:migrate": "npm run prisma -w @ways/api -- migrate deploy",
     "build": "npm run build -w @ways/web && npm run build -w @ways/api",
     "start": "npm run start -w @ways/api",

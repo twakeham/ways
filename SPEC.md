@@ -124,7 +124,7 @@ Content is stored as a TipTap/ProseMirror JSON document with custom node extensi
 |---|---|---|
 | Rich text | 1 | Headings, bold/italic, lists, links, inline code, code blocks (syntax highlighted), tables. |
 | Images / screenshots | 1 | Upload, drag-drop, **paste from clipboard**; caption, alt text; click to zoom (lightbox). |
-| Image annotation | 2 | In-app editor: arrows, rectangles, numbered markers, text, **blur/redact**. Stores original + annotated render + annotation JSON (re-editable). |
+| Image annotation | 2 *(built)* | See §6.1. |
 | Callouts | 1 | `info`, `tip`, `warning`, `danger` styles. |
 | Embedded video / links | 1 | YouTube/Vimeo/MP4 embeds via allowlist; link cards. |
 | File attachments | 1 | Any file up to configurable limit (default 50 MB); download link with icon & size. |
@@ -133,6 +133,15 @@ Content is stored as a TipTap/ProseMirror JSON document with custom node extensi
 | Decision buttons | 1 | Auto-rendered from outgoing edge labels for manual decisions (not authored as a block). |
 
 Assets are stored via the storage driver (local disk by default, optional S3) and served through the API with permission checks (`GET /assets/:id` streams the file after authorisation).
+
+### 6.1 Image annotation
+
+- **Editing**: selecting an image in the step editor shows **Annotate** (or **Edit annotations**), which opens a full-screen editor. Tools: select, arrow, rectangle, ellipse, freehand pen, text label, **numbered marker**, highlight (translucent box), **redact** and **crop**; 8 colour presets and three thicknesses (changing them also restyles the selected shape). Shapes can be selected, moved, resized (box corners, arrow ends) and deleted; double-click text to edit it. Undo/redo, and shortcuts: V A R E P T N H X C, Delete, Ctrl+Z / Ctrl+Y, Esc. Saving is one undo step in the step editor.
+- **Storage**: annotations are **editable shapes** stored on the image node (`attrs.annotations = { w, h, crop, shapes[] }`, coordinates in the image's own pixels) and drawn as an SVG overlay, so they stay crisp at any size. Crop is non-destructive (a view onto the original).
+- **Redact is permanent**: on save, redacted areas are blocked out in a **new copy** of the image (rendered in the browser and uploaded); the step then uses the copy, so the hidden details can't be recovered from the file.
+- **Numbered markers** number themselves in placement order (renumbering if one is removed). The step editor's **marker** button inserts an inline numbered badge into the text; for followers, hovering a badge highlights the matching marker on the screenshot and vice versa.
+- **Followers** see the annotated image; clicking it opens a **lightbox** with zoom (buttons, Ctrl+wheel, +/−, double-click). Annotations can't be hidden.
+- **Reviews** show changed screenshots before → after; bundles carry annotations.
 
 ## 7. Organisation, Search & Access
 
@@ -409,7 +418,7 @@ type FlowEdge = {
 4. Periodic review: intervals, due dates, responsible party, Start periodic review → approver sign-off (no new version when unchanged), reminders, badges, Admin → Review schedule.
 
 ### Phase 2
-Sub-flows (call/return, breadcrumb, parameter & return-value mapping) *(built)* · image annotation · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
+Sub-flows (call/return, breadcrumb, parameter & return-value mapping) *(built)* · image annotation *(built)* · analytics (drop-off, paths, heatmap) · run export PDF/Markdown · email notifications · node comments with @mentions.
 
 ### Phase 3
 OIDC SSO · real-time co-editing (Yjs) · configurable N approvers · webhooks & public API (tokens).

@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tiptap/react';
-import { AlertTriangle, CheckSquare, FileText, Info, Lightbulb, ListChecks, Paperclip, Plus, Trash2, Video, XOctagon } from 'lucide-react';
+import { AlertTriangle, CheckSquare, FileText, Info, Lightbulb, ListChecks, Paperclip, PenLine, Plus, Trash2, Video, XOctagon } from 'lucide-react';
 import { CALLOUT_VARIANTS, INPUT_FIELD_TYPES, type ChecklistItem, type InputFieldAttrs } from '@ways/schema';
 import { cn, formatBytes, uid } from '../lib/utils';
+import { AnnotatedImage, hasAnnotations, MarkerBadge, type Annotations } from '../annotate/shapes';
+import { AnnotationEditor } from '../annotate/AnnotationEditor';
 
 const card = 'node-card my-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-sm dark:border-slate-700 dark:bg-slate-800/60 not-prose';
 const mini = 'h-7 rounded border border-slate-300 bg-white px-2 text-xs dark:border-slate-600 dark:bg-slate-900';
@@ -53,10 +56,28 @@ export const Callout = Node.create({
 
 function ImageView({ node, updateAttributes, editor, selected }: NodeViewProps) {
   const a = node.attrs;
+  const [annotating, setAnnotating] = useState(false);
+  const annotations = a.annotations as Annotations | null;
   return (
     <NodeViewWrapper className={cn('my-3', selected && 'rounded ring-2 ring-accent')} data-drag-handle>
       <figure className="not-prose">
-        <img src={a.src} alt={a.alt} className="max-h-80 rounded border border-slate-200 dark:border-slate-700" draggable={false} />
+        <div className="group relative max-w-full">
+          {hasAnnotations(annotations) ? (
+            <AnnotatedImage src={a.src} alt={a.alt} annotations={annotations} className="rounded border border-slate-200 dark:border-slate-700" style={{ width: '100%', height: 'auto' }} />
+          ) : (
+            <img src={a.src} alt={a.alt} className="max-h-80 rounded border border-slate-200 dark:border-slate-700" draggable={false} />
+          )}
+          {editor.isEditable && (
+            <button
+              contentEditable={false}
+              className="absolute right-2 top-2 flex items-center gap-1 rounded-md bg-slate-900/80 px-2 py-1 text-xs font-medium text-white shadow hover:bg-slate-900"
+              onClick={() => setAnnotating(true)}
+              title="Draw arrows, boxes, numbered markers, highlights and redactions"
+            >
+              <PenLine className="h-3.5 w-3.5" /> {hasAnnotations(annotations) ? 'Edit annotations' : 'Annotate'}
+            </button>
+          )}
+        </div>
         {editor.isEditable ? (
           <div className="mt-1 grid grid-cols-2 gap-1" contentEditable={false}>
             <input className={cn(mini, !a.alt && 'border-amber-400')} placeholder="Alt text (required for accessibility)" value={a.alt ?? ''} onChange={(e) => updateAttributes({ alt: e.target.value })} />
@@ -66,6 +87,19 @@ function ImageView({ node, updateAttributes, editor, selected }: NodeViewProps) 
           a.caption && <figcaption className="mt-1 text-xs text-slate-500">{a.caption}</figcaption>
         )}
       </figure>
+      {annotating && (
+        <AnnotationEditor
+          src={a.src}
+          alt={a.alt}
+          initial={annotations}
+          wayId={(editor.storage as { image?: { wayId?: string } }).image?.wayId ?? ''}
+          onCancel={() => setAnnotating(false)}
+          onSave={({ annotations: next, asset }) => {
+            updateAttributes({ annotations: next, ...(asset ? { assetId: asset.id, src: asset.url } : {}) });
+            setAnnotating(false);
+          }}
+        />
+      )}
     </NodeViewWrapper>
   );
 }
@@ -75,10 +109,33 @@ export const WayImage = Node.create({
   group: 'block',
   atom: true,
   draggable: true,
-  addAttributes: () => ({ assetId: { default: null }, src: { default: '' }, alt: { default: '' }, caption: { default: '' } }),
+  addStorage: () => ({ wayId: '' }),
+  addAttributes: () => ({ assetId: { default: null }, src: { default: '' }, alt: { default: '' }, caption: { default: '' }, annotations: { default: null } }),
   parseHTML: () => [{ tag: 'img[data-asset-id]' }],
   renderHTML: ({ HTMLAttributes }) => ['img', mergeAttributes(HTMLAttributes)],
   addNodeView: () => ReactNodeViewRenderer(ImageView),
+});
+
+// ---------- Marker reference ----------
+
+function MarkerRefView({ node }: NodeViewProps) {
+  return (
+    <NodeViewWrapper as="span" className="inline">
+      <MarkerBadge n={Number(node.attrs.n) || 1} />
+    </NodeViewWrapper>
+  );
+}
+
+/** Inline badge pointing at a numbered marker on the step's screenshot(s). */
+export const MarkerRef = Node.create({
+  name: 'markerRef',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  addAttributes: () => ({ n: { default: 1 } }),
+  parseHTML: () => [{ tag: 'span[data-marker-ref]' }],
+  renderHTML: ({ HTMLAttributes }) => ['span', mergeAttributes({ 'data-marker-ref': '' }, HTMLAttributes)],
+  addNodeView: () => ReactNodeViewRenderer(MarkerRefView),
 });
 
 // ---------- Attachment ----------

@@ -18,13 +18,14 @@ const run = (cmd, opts = {}) => {
   if (r.status !== 0) throw new Error(`Command failed: ${cmd}`);
 };
 
-const pg = new EmbeddedPostgres({ databaseDir: dataDir, user: 'postgres', password: 'postgres', port: pgPort, persistent: true, onLog: () => {} });
+const pg = new EmbeddedPostgres({ databaseDir: dataDir, user: 'postgres', password: 'postgres', port: pgPort, persistent: true, initdbFlags: ['--encoding=UTF8', '--locale=C'], onLog: () => {} });
 if (!existsSync(path.join(dataDir, 'PG_VERSION'))) await pg.initialise();
 await pg.start();
 const client = pg.getPgClient();
 await client.connect();
 await client.query('DROP DATABASE IF EXISTS ways_e2e WITH (FORCE)');
-await client.query('CREATE DATABASE ways_e2e');
+// Always UTF-8 (on Windows, initdb's default follows the system code page).
+await client.query("CREATE DATABASE ways_e2e TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'");
 await client.end();
 
 run('npx prisma migrate deploy', { cwd: path.join(root, 'apps', 'api'), env: { ...process.env, DATABASE_URL: databaseUrl } });

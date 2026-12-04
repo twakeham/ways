@@ -70,8 +70,14 @@ describe('assets & bundles', () => {
     expect(copy.nodes.find((n: any) => n.id === 'win').style).toEqual(g.nodes.find((n) => n.id === 'win')!.style);
   });
 
-  it('rejects invalid node styles', async () => {
-    const wayId = await createWay(author, folderId);
+  it('stores any Unicode text (the database is UTF-8)', async () => {
+    const g = sampleGraph();
+    g.nodes.find((n) => n.id === 'mac')!.title = 'Admin centre → Users ✅ 日本語';
+    const wayId = await createWay(author, folderId, g);
+    expect((await author.get(`/ways/${wayId}/draft`)).data.graph.nodes.find((n: any) => n.id === 'mac').title).toBe('Admin centre → Users ✅ 日本語');
+  });
+
+  it('rejects invalid node styles', async () => {    const wayId = await createWay(author, folderId);
     const g = sampleGraph();
     g.nodes[0].style = { background: 'red' } as any;
     const r = await author.put(`/ways/${wayId}/draft`, { graph: g });

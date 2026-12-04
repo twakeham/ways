@@ -330,4 +330,66 @@ test.describe.serial('Phase 1 journeys', () => {
     await expect(crumbs).toHaveCount(0);
     await expect(content.getByRole('listitem').filter({ hasText: 'Set up the desktop' })).toBeVisible();
   });
+  test('an author annotates a screenshot; markers link text and image in the preview', async ({ browser }) => {
+    const author = await signIn(browser, 'author');
+    const shot = await author.screenshot({ clip: { x: 0, y: 0, width: 900, height: 500 } });
+    await author.getByRole('link', { name: new RegExp(WAY) }).first().click();
+    await author.getByRole('button', { name: 'Edit flow' }).click();
+    await author.locator('.react-flow__node[data-id="D"]').click();
+    await author.locator('aside .ProseMirror').click();
+    await author.keyboard.type('Click ');
+    await author.locator('aside input[type=file]').setInputFiles({ name: 'screen.png', mimeType: 'image/png', buffer: shot });
+    await expect(author.locator('aside figure img')).toBeVisible();
+    const draft = () => author.evaluate((id) => fetch(`/api/v1/ways/${id}/draft`).then((r) => r.json()), author.url().split('/w/')[1].split('/')[0]);
+    const imageOf = (g: any) => {
+      const step = g.graph.nodes.find((n: any) => n.id === 'D');
+      return step.content.content.find((c: any) => c.type === 'image').attrs;
+    };
+    await expect(author.getByText('All changes saved')).toBeVisible({ timeout: 15_000 });
+    const original = imageOf(await draft()).assetId;
+
+    await author.getByRole('button', { name: 'Annotate' }).click();
+    const dialog = author.getByRole('dialog', { name: 'Annotate image' });
+    const canvas = dialog.getByTestId('annotation-canvas');
+    await expect(canvas).toBeVisible();
+    const box = (await canvas.boundingBox())!;
+    const drag = async (x1: number, y1: number, x2: number, y2: number) => {
+      await author.mouse.move(box.x + x1, box.y + y1);
+      await author.mouse.down();
+      await author.mouse.move(box.x + x2, box.y + y2, { steps: 5 });
+      await author.mouse.up();
+    };
+    await author.keyboard.press('r');
+    await drag(40, 40, 200, 140);
+    await author.keyboard.press('n');
+    await author.mouse.click(box.x + 260, box.y + 80);
+    await author.keyboard.press('x');
+    await drag(300, 150, 420, 200);
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(author.getByRole('button', { name: 'Edit annotations' })).toBeVisible();
+
+    // Reference marker 1 from the text.
+    await author.locator('aside .ProseMirror p', { hasText: 'Click' }).click();
+    await author.keyboard.press('End');
+    await author.getByRole('button', { name: 'Reference a numbered marker' }).click();
+    await author.getByRole('button', { name: 'Insert marker 1' }).click();
+    await expect(author.getByText('All changes saved')).toBeVisible({ timeout: 15_000 });
+    const saved = imageOf(await draft());
+    expect(saved.annotations.shapes.map((s: any) => s.type)).toEqual(['rect', 'marker']);
+    // The redaction was baked into a new copy of the image.
+    expect(saved.assetId).not.toBe(original);
+    expect(JSON.stringify((await draft()).graph.nodes.find((n: any) => n.id === 'D').content)).toContain('"markerRef"');
+
+    await author.getByRole('button', { name: 'Preview' }).click();
+    const content = author.locator('section');
+    await content.getByRole('button', { name: 'Start' }).click();
+    await content.getByRole('button', { name: 'Desktop' }).click();
+    await expect(content.locator('svg[role=img]')).toBeVisible();
+    await content.getByLabel('Marker 1').first().hover();
+    await expect(content.locator('svg[role=img] circle[fill-opacity="0.3"]')).toHaveCount(1);
+    await content.locator('figure button').click();
+    await expect(author.getByRole('dialog').getByRole('button', { name: 'Zoom in' })).toBeVisible();
+    await author.keyboard.press('Escape');
+  });
 });

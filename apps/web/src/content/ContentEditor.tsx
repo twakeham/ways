@@ -10,6 +10,7 @@ import TableHeader from '@tiptap/extension-table-header';
 import {
   Bold,
   Braces,
+  CircleDot,
   Code,
   FileCode,
   FormInput,
@@ -35,7 +36,18 @@ import { NodeSelection } from '@tiptap/pm/state';
 import { upload, errorMessage } from '../lib/api';
 import { cn, uid } from '../lib/utils';
 import { useToast } from '../components/ui';
-import { Attachment, Callout, Checklist, Embed, InputField, WayImage } from './extensions';
+import { Attachment, Callout, Checklist, Embed, InputField, MarkerRef, WayImage } from './extensions';
+
+/** Highest marker number on any annotated image in the document (markers number 1..n per image). */
+function markerCount(doc: PMNode): number {
+  let max = 0;
+  const walk = (n: PMNode) => {
+    if (n.type === 'image') max = Math.max(max, (n.attrs?.annotations?.shapes ?? []).filter((s: { type: string }) => s.type === 'marker').length);
+    n.content?.forEach(walk);
+  };
+  walk(doc);
+  return max;
+}
 
 export const editorExtensions = [
   StarterKit.configure({ heading: { levels: [2, 3, 4] } }),
@@ -47,6 +59,7 @@ export const editorExtensions = [
   TableCell,
   Callout,
   WayImage,
+  MarkerRef,
   Attachment,
   Embed,
   Checklist,
@@ -101,6 +114,7 @@ export function ContentEditor({
   const fileRef = useRef<HTMLInputElement>(null);
   const [fileMode, setFileMode] = useState<'image' | 'attachment'>('image');
   const [showVars, setShowVars] = useState(false);
+  const [showMarkers, setShowMarkers] = useState(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const lastJson = useRef<string>('');
@@ -145,8 +159,10 @@ export function ContentEditor({
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
+  if (editor) (editor.storage as { image?: { wayId: string } }).image!.wayId = wayId;
 
   if (!editor) return null;
+  const markers = markerCount(editor.getJSON() as PMNode);
   const c = () => editor.chain().focus();
   // Insert blocks after a selected atom (checklist, image…) instead of replacing it.
   const insertBlock = (content: Record<string, unknown>) => {
@@ -243,6 +259,32 @@ export function ContentEditor({
           <Tb label="Input field" onClick={() => insertBlock({ type: 'inputField', attrs: { key: '', label: '', type: 'text', required: true, options: [] } })}>
             <FormInput className="h-4 w-4" />
           </Tb>
+          <div className="relative">
+            <Tb label={markers ? 'Reference a numbered marker' : 'Reference a numbered marker (add markers to a screenshot first)'} disabled={!markers} onClick={() => setShowMarkers((s) => !s)}>
+              <CircleDot className="h-4 w-4" />
+            </Tb>
+            {showMarkers && markers > 0 && (
+              <div className="absolute left-0 top-8 z-20 flex gap-1 rounded-md border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-800">
+                {Array.from({ length: markers }, (_, i) => i + 1).map((n) => (
+                  <button
+                    key={n}
+                    className="flex h-6 w-6 items-center justify-center rounded-full bg-rose-600 text-[11px] font-bold text-white hover:ring-2 hover:ring-rose-300"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      const ref = { type: 'markerRef', attrs: { n } };
+                      // With a block (e.g. the screenshot) selected, add a new paragraph after it instead of replacing it.
+                      if (editor.state.selection instanceof NodeSelection) c().insertContentAt(editor.state.selection.to, { type: 'paragraph', content: [ref] }).run();
+                      else c().insertContent(ref).run();
+                      setShowMarkers(false);
+                    }}
+                    aria-label={`Insert marker ${n}`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="relative">
             <Tb label="Insert variable" onClick={() => setShowVars((s) => !s)}>
               <Braces className="h-4 w-4" />

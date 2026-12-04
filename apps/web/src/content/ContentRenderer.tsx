@@ -1,9 +1,11 @@
-import { Fragment, type ReactNode } from 'react';
-import { Download, Paperclip } from 'lucide-react';
+import { createContext, Fragment, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { Download, Paperclip, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type { ChecklistItem, InputFieldAttrs, PMNode } from '@ways/schema';
 import { renderTemplate, validateInputValue } from '@ways/engine';
 import { cn, formatBytes, safeHref } from '../lib/utils';
 import { CALLOUT_STYLES } from './extensions';
+import { AnnotatedImage, hasAnnotations, MarkerBadge, type Annotations } from '../annotate/shapes';
 
 export interface InteractiveProps {
   values: Record<string, unknown>;
@@ -284,14 +286,9 @@ function renderNode(n: PMNode, ctx: Ctx, key: number): ReactNode {
       );
     }
     case 'image':
-      return (
-        <figure key={key} className="my-4">
-          <a href={n.attrs?.src} target="_blank" rel="noopener noreferrer" title="Open full size">
-            <img src={n.attrs?.src} alt={n.attrs?.alt ?? ''} className="max-w-full rounded-lg border border-slate-200 shadow-sm dark:border-slate-700" loading="lazy" />
-          </a>
-          {n.attrs?.caption && <figcaption className="text-center">{renderTemplate(n.attrs.caption, ctx.vars)}</figcaption>}
-        </figure>
-      );
+      return <RenderedImage key={key} attrs={n.attrs ?? {}} vars={ctx.vars} />;
+    case 'markerRef':
+      return <RenderedMarkerRef key={key} n={Number(n.attrs?.n) || 1} />;
     case 'attachment':
       return (
         <a
@@ -321,6 +318,84 @@ function renderNode(n: PMNode, ctx: Ctx, key: number): ReactNode {
 }
 
 export function ContentRenderer({ doc, vars, interactive, className }: { doc: PMNode | undefined; vars: Record<string, unknown>; interactive?: InteractiveProps; className?: string }) {
+  const [marker, setMarker] = useState<number | null>(null);
   if (!doc) return null;
-  return <div className={cn('prose prose-slate max-w-none dark:prose-invert prose-img:my-0', className)}>{renderNode(doc, { vars, interactive }, 0)}</div>;
+  return (
+    <MarkerContext.Provider value={{ marker, setMarker }}>
+      <div className={cn('prose prose-slate max-w-none dark:prose-invert prose-img:my-0', className)}>{renderNode(doc, { vars, interactive }, 0)}</div>
+    </MarkerContext.Provider>
+  );
+}
+
+/** Which numbered marker is hovered (in the text or on a screenshot) so both can be highlighted. */
+const MarkerContext = createContext<{ marker: number | null; setMarker: (n: number | null) => void }>({ marker: null, setMarker: () => {} });
+
+function RenderedMarkerRef({ n }: { n: number }) {
+  const { marker, setMarker } = useContext(MarkerContext);
+  return <MarkerBadge n={n} active={marker === n} onHover={setMarker} />;
+}
+
+function RenderedImage({ attrs, vars }: { attrs: Record<string, any>; vars: Record<string, unknown> }) {
+  const { marker, setMarker } = useContext(MarkerContext);
+  const [open, setOpen] = useState(false);
+  const annotations = attrs.annotations as Annotations | null;
+  const alt = attrs.alt ?? '';
+  const picture = (big: boolean) =>
+    hasAnnotations(annotations) ? (
+      <AnnotatedImage src={attrs.src} alt={alt} annotations={annotations} activeMarker={marker} onMarkerHover={setMarker} className={big ? 'max-h-none' : 'rounded-lg border border-slate-200 shadow-sm dark:border-slate-700'} />
+    ) : (
+      <img src={attrs.src} alt={alt} className={big ? 'max-w-none' : 'max-w-full rounded-lg border border-slate-200 shadow-sm dark:border-slate-700'} loading="lazy" />
+    );
+  return (
+    <figure className="my-4">
+      <button type="button" className="block max-w-full cursor-zoom-in" onClick={() => setOpen(true)} title="Open full size">
+        {picture(false)}
+      </button>
+      {attrs.caption && <figcaption className="text-center">{renderTemplate(attrs.caption, vars)}</figcaption>}
+      {open && <Lightbox onClose={() => setOpen(false)} label={alt}>{picture(true)}</Lightbox>}
+    </figure>
+  );
+}
+
+/** Full-size view with zoom (buttons, Ctrl+wheel, or double-click). */
+function Lightbox({ children, onClose, label }: { children: ReactNode; onClose: () => void; label: string }) {
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key === '+' || e.key === '=') setZoom((z) => Math.min(4, z + 0.25));
+      if (e.key === '-') setZoom((z) => Math.max(0.25, z - 0.25));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex flex-col bg-slate-950/90" role="dialog" aria-modal="true" aria-label={label || 'Image'} onClick={onClose}>
+      <div className="flex items-center justify-end gap-1 p-2 text-white" onClick={(e) => e.stopPropagation()}>
+        <button className="rounded p-2 hover:bg-white/10" onClick={() => setZoom((z) => Math.max(0.25, z - 0.25))} aria-label="Zoom out">
+          <ZoomOut className="h-5 w-5" />
+        </button>
+        <span className="w-12 text-center text-sm">{Math.round(zoom * 100)}%</span>
+        <button className="rounded p-2 hover:bg-white/10" onClick={() => setZoom((z) => Math.min(4, z + 0.25))} aria-label="Zoom in">
+          <ZoomIn className="h-5 w-5" />
+        </button>
+        <button className="rounded p-2 hover:bg-white/10" onClick={onClose} aria-label="Close">
+          <X className="h-5 w-5" />
+        </button>
+      </div>
+      <div
+        className="min-h-0 flex-1 overflow-auto p-4"
+        onWheel={(e) => {
+          if (!e.ctrlKey) return;
+          e.preventDefault();
+          setZoom((z) => Math.min(4, Math.max(0.25, z - Math.sign(e.deltaY) * 0.25)));
+        }}
+      >
+        <div className="mx-auto w-fit bg-white" style={{ zoom }} onClick={(e) => e.stopPropagation()} onDoubleClick={() => setZoom((z) => (z === 1 ? 2 : 1))}>
+          {children}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
 }

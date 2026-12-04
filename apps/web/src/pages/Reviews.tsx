@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, CheckSquare, XCircle } from 'lucide-react';
-import type { FlowEdge, FlowGraph, FlowNode } from '@ways/schema';
+import type { FlowEdge, FlowGraph, FlowNode, PMNode } from '@ways/schema';
 import { diffGraphs, diffText, type GraphDiff } from '@ways/engine';
 import { get, post, errorMessage } from '../lib/api';
 import { useSession } from '../lib/session';
@@ -13,6 +13,7 @@ import type { RFEdge, WayNodeData } from '../flow/convert';
 import { ContentRenderer } from '../content/ContentRenderer';
 import { ReviewStatus } from './Way';
 import { describeInterval } from '../components/folders';
+import { AnnotatedImage, hasAnnotations, type Annotations } from '../annotate/shapes';
 
 export function ReviewsPage() {
   const { isApprover } = useSession();
@@ -256,6 +257,7 @@ export function ReviewDetailPage() {
                 <>
                   <h4 className="mb-1 mt-3 text-xs font-semibold uppercase text-slate-500">Text changes</h4>
                   <TextDiff a={selDiff.textBefore ?? ''} b={selDiff.textAfter ?? ''} />
+                  <ImageChanges before={selDiff.before!.content} after={selDiff.after!.content} />
                 </>
               )}
               <h4 className="mb-1 mt-4 text-xs font-semibold uppercase text-slate-500">{selDiff.kind === 'removed' ? 'Removed content' : 'Proposed content'}</h4>
@@ -401,5 +403,43 @@ function SettingsReview({ data }: { data: any }) {
         </Button>
       )}
     </div>
+  );
+}
+
+/** Screenshots whose image or annotations changed, shown before → after. */
+function ImageChanges({ before, after }: { before?: PMNode; after?: PMNode }) {
+  const images = (doc?: PMNode) => {
+    const out: Record<string, any>[] = [];
+    const walk = (n: PMNode) => {
+      if (n.type === 'image') out.push(n.attrs ?? {});
+      n.content?.forEach(walk);
+    };
+    if (doc) walk(doc);
+    return out;
+  };
+  const a = images(before);
+  const b = images(after);
+  const pairs = Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [a[i], b[i]] as const).filter(
+    ([x, y]) => JSON.stringify([x?.src, x?.annotations ?? null]) !== JSON.stringify([y?.src, y?.annotations ?? null]),
+  );
+  if (!pairs.length) return null;
+  const show = (img?: Record<string, any>) =>
+    !img ? <p className="text-xs text-slate-400">(none)</p> : hasAnnotations(img.annotations) ? <AnnotatedImage src={img.src} alt={img.alt ?? ''} annotations={img.annotations as Annotations} className="rounded border border-slate-200 dark:border-slate-700" /> : <img src={img.src} alt={img.alt ?? ''} className="max-w-full rounded border border-slate-200 dark:border-slate-700" />;
+  return (
+    <>
+      <h4 className="mb-1 mt-3 text-xs font-semibold uppercase text-slate-500">Image changes</h4>
+      {pairs.map(([x, y], i) => (
+        <div key={i} className="mb-2 grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <div className="mb-1 text-red-600">Before</div>
+            {show(x)}
+          </div>
+          <div>
+            <div className="mb-1 text-emerald-600">After</div>
+            {show(y)}
+          </div>
+        </div>
+      ))}
+    </>
   );
 }

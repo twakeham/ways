@@ -34,6 +34,94 @@ async function api(method, path, body, { allow = [] } = {}) {
   return { status: r.status, data };
 }
 
+async function uploadPng(path, buffer, filename) {
+  const fd = new FormData();
+  fd.append('file', new Blob([buffer], { type: 'image/png' }), filename);
+  const headers = { cookie: Object.entries(jar).map(([k, v]) => `${k}=${v}`).join('; '), 'x-csrf-token': decodeURIComponent(jar.ways_csrf) };
+  const r = await fetch(BASE + path, { method: 'POST', headers, body: fd });
+  if (!r.ok) throw new Error(`Upload failed: ${r.status} ${await r.text()}`);
+  return r.json();
+}
+
+// ---------- mock screenshot ----------
+/** A mock "Add a user" admin screen; element positions are fixed so annotations line up. */
+const MOCK_ALT = 'Admin centre — Add a user';
+const MOCK_HTML = `<!doctype html><html><body style="margin:0;width:1200px;height:720px;font-family:Segoe UI,system-ui,sans-serif;background:#f8fafc;color:#0f172a">
+<div style="position:absolute;left:0;top:0;width:1200px;height:56px;background:#1e3a8a;color:#fff;display:flex;align-items:center;padding-left:24px;font-weight:600;font-size:18px">Admin centre</div>
+<div style="position:absolute;left:0;top:56px;width:220px;height:664px;background:#fff;border-right:1px solid #e2e8f0;font-size:15px">
+  <div style="padding:14px 24px;color:#64748b">Home</div>
+  <div style="padding:14px 24px;background:#dbeafe;color:#1e3a8a;font-weight:600">Users</div>
+  <div style="padding:14px 24px;color:#64748b">Groups</div>
+  <div style="padding:14px 24px;color:#64748b">Licences</div>
+  <div style="padding:14px 24px;color:#64748b">Settings</div>
+</div>
+<div style="position:absolute;left:260px;top:84px;font-size:24px;font-weight:600">Active users</div>
+<div style="position:absolute;left:1000px;top:80px;width:160px;height:40px;background:#2563eb;color:#fff;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:600">+ Add a user</div>
+<div style="position:absolute;left:260px;top:150px;width:900px;height:520px;background:#fff;border:1px solid #e2e8f0;border-radius:8px"></div>
+<div style="position:absolute;left:290px;top:172px;font-size:18px;font-weight:600">Set up the basics</div>
+${[['First name', 'Sam', 220], ['Last name', 'Lee', 300], ['Username', 'sam.lee@example.com', 380]].map(([l, v, y]) => `<div style="position:absolute;left:290px;top:${y}px;font-size:13px;color:#475569">${l}</div><div style="position:absolute;left:290px;top:${y + 20}px;width:420px;height:36px;border:1px solid #cbd5e1;border-radius:6px;padding-left:10px;line-height:36px;font-size:15px">${v}</div>`).join('')}
+<div style="position:absolute;left:760px;top:220px;font-size:13px;color:#475569">Temporary password</div>
+<div style="position:absolute;left:760px;top:240px;width:360px;height:36px;border:1px solid #cbd5e1;border-radius:6px;padding-left:10px;line-height:36px;font-family:Consolas,monospace">••••••••••••</div>
+<div style="position:absolute;left:290px;top:470px;font-size:13px;color:#475569">Licence</div>
+<div style="position:absolute;left:290px;top:492px;display:flex;align-items:center;gap:8px;font-size:15px"><span style="width:18px;height:18px;border:2px solid #2563eb;border-radius:3px;background:#2563eb"></span> Microsoft 365 Business Standard</div>
+<div style="position:absolute;left:290px;top:600px;width:150px;height:40px;background:#16a34a;color:#fff;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:600">Finish adding</div>
+</body></html>`;
+
+async function renderMock() {
+  const { chromium } = await import('@playwright/test');
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1200, height: 720 } });
+  await page.setContent(MOCK_HTML);
+  const png = await page.screenshot({ type: 'png' });
+  await browser.close();
+  return png;
+}
+
+/** Reuses the mock screenshot already in the Way's draft (so re-runs don't republish), else uploads it. */
+async function mockScreenshot(wayId) {
+  const draft = (await api('GET', `/ways/${wayId}/draft`)).data.graph;
+  let found = null;
+  const walk = (n) => {
+    if (n?.type === 'image' && n.attrs?.alt === MOCK_ALT) found = n.attrs;
+    (n?.content ?? []).forEach(walk);
+  };
+  draft.nodes.forEach((n) => walk(n.content));
+  if (found) return { id: found.assetId, url: found.src };
+  return uploadPng(`/ways/${wayId}/assets`, await renderMock(), 'admin-add-user.png');
+}
+
+/** The mock screenshot with numbered markers, boxes, a highlight, an arrow and a text note. */
+const annotatedMock = (asset) => ({
+  type: 'image',
+  attrs: {
+    assetId: asset.id,
+    src: asset.url,
+    alt: MOCK_ALT,
+    caption: 'Admin centre → Users → Add a user',
+    annotations: {
+      w: 1200,
+      h: 720,
+      crop: null,
+      shapes: [
+        { id: 'm1', type: 'marker', x: 236, y: 129, color: '#e11d48', width: 2 },
+        { id: 'r1', type: 'rect', x: 994, y: 74, w: 172, h: 52, color: '#e11d48', width: 2 },
+        { id: 'm2', type: 'marker', x: 980, y: 100, color: '#e11d48', width: 2 },
+        { id: 'r2', type: 'rect', x: 282, y: 372, w: 440, h: 72, color: '#2563eb', width: 2 },
+        { id: 'm3', type: 'marker', x: 740, y: 418, color: '#e11d48', width: 2 },
+        { id: 'h1', type: 'highlight', x: 284, y: 484, w: 330, h: 32, color: '#facc15', width: 2 },
+        { id: 'm4', type: 'marker', x: 630, y: 500, color: '#e11d48', width: 2 },
+        { id: 'a1', type: 'arrow', x1: 560, y1: 660, x2: 448, y2: 625, color: '#16a34a', width: 2 },
+        { id: 'm5', type: 'marker', x: 580, y: 668, color: '#e11d48', width: 2 },
+        { id: 't1', type: 'text', x: 760, y: 312, text: 'Never share — sent by SMS', color: '#e11d48', width: 1 },
+      ],
+    },
+  },
+});
+const marker = (n) => ({ type: 'markerRef', attrs: { n } });
+/** Paragraph mixing text and marker badges: pass strings and numbers. */
+const pm = (...parts) => ({ type: 'paragraph', content: parts.flatMap((x) => (typeof x === 'number' ? [marker(x)] : marks(x))) });
+const steps = (...items) => ({ type: 'orderedList', attrs: { start: 1 }, content: items.map((i) => ({ type: 'listItem', content: [pm(...i)] })) });
+
 // ---------- content helpers ----------
 const marks = (s) =>
   s
@@ -111,7 +199,7 @@ const inductionGraph = () =>
     edge('ack', 'done');
   });
 
-const accountsGraph = () =>
+const accountsGraph = (screenshot) =>
   graph(({ node, edge }) => {
     node('start', 'start', 'Create system accounts', {
       content: doc(
@@ -130,7 +218,10 @@ const accountsGraph = () =>
     node('core', 'step', 'Create core accounts', {
       ...style('blue', 'user-plus'),
       content: doc(
-        p('Create the standard accounts every employee gets.'),
+        p('Create the directory account in the **Admin centre**:'),
+        steps(['Open ', 1, ' **Users**'], ['Select ', 2, ' **+ Add a user**'], ['Check the username ', 3, ' — it’s firstname.lastname unless a preferred one was given'], ['Make sure ', 4, ' **Microsoft 365 Business Standard** is ticked'], ['Select ', 5, ' **Finish adding**']),
+        annotatedMock(screenshot),
+        callout('tip', 'Hover a numbered badge to highlight it on the screenshot. Click the screenshot to zoom.'),
         checklist('core', 'Directory (Entra ID) account created for {{employee_name}}', 'Microsoft 365 licence assigned', 'Added to the {{department}} distribution list', 'MFA enrolment invitation sent', '?Shared mailbox access requested'),
       ),
     });
@@ -340,7 +431,7 @@ async function upsertWay({ folderId, title, description, tags, graph: g, ownerId
     await api('DELETE', `/ways/${id}/draft/lock?force=1`);
     await api('POST', `/ways/${id}/draft/lock`);
   }
-  await api('PUT', `/ways/${id}/draft`, { graph: g });
+  await api('PUT', `/ways/${id}/draft`, { graph: typeof g === 'function' ? await g(id) : g });
   const issues = (await api('POST', `/ways/${id}/draft/validate`)).data;
   for (const i of issues) console.log(`  ${i.level}: ${title} — ${i.message}`);
   const r = await api('POST', `/ways/${id}/reviews`, { note: 'Demo content (scripts/seed-demo-onboarding.mjs)', direct: true }, { allow: [400] });
@@ -366,7 +457,7 @@ await api('PUT', `/folders/${onboarding}/permissions`, { inheritPermissions: tru
 
 const owner = author?.id;
 const inductionId = await upsertWay({ folderId: blocks, title: 'Warehouse safety induction', description: 'Site safety briefing and PPE sign-off for warehouse starters.', tags: ['onboarding', 'safety', 'building block'], graph: inductionGraph(), ownerId: owner });
-const accountsId = await upsertWay({ folderId: blocks, title: 'Create system accounts', description: 'Directory, email and department-specific system accounts.', tags: ['onboarding', 'it', 'building block'], graph: accountsGraph(), ownerId: owner });
+const accountsId = await upsertWay({ folderId: blocks, title: 'Create system accounts', description: 'Directory, email and department-specific system accounts.', tags: ['onboarding', 'it', 'building block'], graph: async (id) => accountsGraph(await mockScreenshot(id)), ownerId: owner });
 const equipmentId = await upsertWay({ folderId: blocks, title: 'Set up IT equipment', description: 'Choose, build and hand over a device; order it if out of stock.', tags: ['onboarding', 'it', 'building block'], graph: equipmentGraph(), ownerId: owner });
 const accessId = await upsertWay({ folderId: blocks, title: 'Building access & induction', description: 'Access cards, with a nested safety induction for warehouse starters.', tags: ['onboarding', 'facilities', 'building block'], graph: accessGraph(inductionId), ownerId: owner });
 await upsertWay({

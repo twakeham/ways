@@ -55,6 +55,7 @@ flowchart TD
 | Templates `{{…}}` | Welcome email, loan-device warning, first-day plan, summary |
 | Inputs of every common type | text, select (radio), date, boolean, optional fields |
 | Checklists (required and optional) and callouts | Most steps |
+| **Annotated screenshot** — numbered markers, boxes, highlight, arrow, text; badges in the text link to markers; lightbox zoom | *Create system accounts → Create core accounts* |
 | Node styles and icons | Coloured steps; sub-flows in violet |
 | Continue where you left off | Enabled on *New Starter Onboarding* |
 | Periodic review | *New Starter Onboarding* reviewed every 12 months |
@@ -64,7 +65,7 @@ flowchart TD
 
 1. **Library → People & Culture → Onboarding → New Starter Onboarding.** Point out *Copy link ▾ → Link to run*.
 2. **Start** with **Warehouse / Employee** to see every level:
-   - *Create system accounts*: name, department and date are locked; *Operations* skips department tools.
+   - *Create system accounts*: name, department and date are locked; *Operations* skips department tools. On *Create core accounts*, hover the numbered badges in the instructions to highlight the markers on the screenshot, and click the screenshot to zoom.
    - *Set up IT equipment*: choose **Mac**, **In stock** — the monitor step appears because the parent supplies `needs_monitor`.
    - *Building access & induction* → *Warehouse safety induction*: a three-level breadcrumb. Click a parent crumb to view its chart read-only.
    - Try **Back** from the first step of a sub-flow (leaves it) and from the step after a sub-flow (goes back into it).
@@ -77,4 +78,4 @@ flowchart TD
    /ways/people-culture/onboarding/new-starter-onboarding/run?employee_name=Sam%20Lee&role_title=Warehouse%20coordinator&department=Operations&employment=Employee&start_date=2027-01-11&site=Warehouse&manager=Priya%20Shah
    ```
 
-6. **Authoring**: open *New Starter Onboarding* in the editor and select a sub-flow step to show the Way picker, parameters, return values and outcome exits. Sign in as `follower@example.com` to show the building blocks are hidden.
+6. **Authoring**: open *New Starter Onboarding* in the editor and select a sub-flow step to show the Way picker, parameters, return values and outcome exits. Open *Create system accounts* → *Create core accounts* and click **Edit annotations** to show the annotation editor (try **Redact** on the password field). Sign in as `follower@example.com` to show the building blocks are hidden.
