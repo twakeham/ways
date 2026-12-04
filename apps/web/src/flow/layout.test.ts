@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FlowEdge, FlowGraph, FlowNode } from '@ways/schema';
-import { computeLayout, layoutKey, SOCKET_RADIUS, type LayoutResult } from './layout';
+import { computeLayout, layoutKey, SOCKET_RADIUS, uncrossConverging, type EdgeRoute, type LayoutResult } from './layout';
 import { MIN_HEIGHT, nodeSize } from './nodeSize';
 import { toRFEdges, withRoutes } from './convert';
 
@@ -199,6 +199,39 @@ describe('computeLayout', () => {
         expect(small).toBe(false);
       }
     }
+  });
+  it('swaps the lanes of converging lines that would otherwise cross', () => {
+    // "left" arrives from x=0 but drops down the right lane (x=200); "right" comes from x=300 into the
+    // left lane (x=100), so their approaches cross. Both then merge at y=200 into the socket at (150, 230).
+    const route = (from: number, lane: number, approachY: number, label: string): EdgeRoute => ({
+      source: label,
+      target: 't',
+      points: [
+        { x: from, y: 0 },
+        { x: from, y: approachY },
+        { x: lane, y: approachY },
+        { x: lane, y: 200 },
+        { x: 150, y: 200 },
+        { x: 150, y: 230 },
+      ],
+      label: { x: lane - 20, y: 150, w: 40, h: 20 },
+    });
+    const left = route(0, 200, 120, 'left');
+    const right = route(300, 100, 110, 'right');
+    uncrossConverging(new Map([['l', left], ['r', right]]), []);
+    expect(left.points[3].x).toBe(100);
+    expect(right.points[3].x).toBe(200);
+    // Labels move with their lanes.
+    expect(left.label!.x + left.label!.w / 2).toBe(100);
+    expect(right.label!.x + right.label!.w / 2).toBe(200);
+  });
+
+  it('leaves converging lanes alone when swapping would run through a node', () => {
+    const left: EdgeRoute = { source: 'a', target: 't', points: [{ x: 0, y: 0 }, { x: 0, y: 120 }, { x: 200, y: 120 }, { x: 200, y: 200 }, { x: 150, y: 200 }, { x: 150, y: 230 }] };
+    const right: EdgeRoute = { source: 'b', target: 't', points: [{ x: 300, y: 0 }, { x: 300, y: 110 }, { x: 100, y: 110 }, { x: 100, y: 200 }, { x: 150, y: 200 }, { x: 150, y: 230 }] };
+    uncrossConverging(new Map([['l', left], ['r', right]]), [{ x: 80, y: 130, w: 40, h: 40 }]);
+    expect(left.points[3].x).toBe(200);
+    expect(right.points[3].x).toBe(100);
   });
   describe('collapsed group bundling', () => {
     // A decision inside a collapsed group with three options: two lead to x, one to y.

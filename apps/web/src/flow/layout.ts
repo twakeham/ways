@@ -259,12 +259,100 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
   };
   const absLeaves: Box[] = [];
   collect(result, 0, 0);
+  uncrossConverging(routes, absLeaves);
   removeSmallJogs(routes, absLeaves);
   return { nodes, edges: routes };
 }
 
 type Box = { x: number; y: number; w: number; h: number };
 type Pt = { x: number; y: number };
+type Seg = [Pt, Pt];
+
+const segments = (r: EdgeRoute): Seg[] => r.points.slice(1).map((b, i) => [r.points[i], b]);
+
+/** Whether two orthogonal segments cross (or run along each other within 2px). */
+function conflict([a, b]: Seg, [c, d]: Seg): boolean {
+  const h1 = a.y === b.y;
+  const h2 = c.y === d.y;
+  if (h1 !== h2) {
+    const [[h0, h1p], [v0, v1]] = h1 ? [[a, b], [c, d]] : [[c, d], [a, b]];
+    const x = v0.x;
+    const y = h0.y;
+    return x > Math.min(h0.x, h1p.x) && x < Math.max(h0.x, h1p.x) && y > Math.min(v0.y, v1.y) && y < Math.max(v0.y, v1.y);
+  }
+  // Parallel: conflicting if (nearly) on the same line with overlapping extents.
+  if (h1) return Math.abs(a.y - c.y) <= 2 && Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) - Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x)) > 2;
+  return Math.abs(a.x - c.x) <= 2 && Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) - Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y)) > 2;
+}
+
+/** Whether a segment passes through a node (touching its border at the segment's own ends is fine). */
+const hitsNode = ([a, b]: Seg, leaves: Box[]) => {
+  const x1 = Math.min(a.x, b.x);
+  const x2 = Math.max(a.x, b.x);
+  const y1 = Math.min(a.y, b.y);
+  const y2 = Math.max(a.y, b.y);
+  return leaves.some((n) => x2 > n.x + 1 && x1 < n.x + n.w - 1 && y2 > n.y + 1 && y1 < n.y + n.h - 1);
+};
+
+/**
+ * Lines converging on one node each come down their own "lane" (the last vertical run before they
+ * merge). ELK keeps those lanes in model order, which can put the line arriving from the left in the
+ * right-hand lane and make the two cross. Swap the lanes of such pairs when that removes crossings
+ * and the moved lanes stay clear of nodes; labels on the lanes move with them.
+ */
+export function uncrossConverging(routes: Map<string, EdgeRoute>, leaves: Box[]) {
+  const visible = [...routes.values()].filter((r) => !r.hidden && r.points.length >= 2);
+  const byTarget = new Map<string, EdgeRoute[]>();
+  for (const r of visible) (byTarget.get(r.target) ?? byTarget.set(r.target, []).get(r.target)!).push(r);
+  const crossings = (subject: EdgeRoute[]) => {
+    let n = 0;
+    for (const r of subject)
+      for (const o of visible) {
+        if (o === r || (subject.includes(o) && subject.indexOf(o) < subject.indexOf(r))) continue;
+        for (const s of segments(r)) for (const t of segments(o)) if (conflict(s, t)) n++;
+      }
+    return n;
+  };
+  /** Index k of the lane run p[k] -> p[k+1]: vertical, entered by a horizontal and left by a horizontal. */
+  const lane = (r: EdgeRoute) => {
+    const p = r.points;
+    for (let k = p.length - 3; k >= 1; k--) {
+      if (p[k].x === p[k + 1].x && p[k].y < p[k + 1].y && p[k - 1].y === p[k].y && p[k + 1].y === p[k + 2].y) return k;
+    }
+    return -1;
+  };
+  const moveLane = (r: EdgeRoute, k: number, x: number) => {
+    const p = r.points;
+    const from = p[k].x;
+    if (r.label && Math.abs(r.label.x + r.label.w / 2 - from) < 1) {
+      const cy = r.label.y + r.label.h / 2;
+      if (cy >= p[k].y && cy <= p[k + 1].y) r.label.x += x - from;
+    }
+    p[k].x = x;
+    p[k + 1].x = x;
+  };
+
+  for (const incoming of byTarget.values()) {
+    if (incoming.length < 2) continue;
+    for (let i = 0; i < incoming.length; i++)
+      for (let j = i + 1; j < incoming.length; j++) {
+        const [a, b] = [incoming[i], incoming[j]];
+        const [ka, kb] = [lane(a), lane(b)];
+        if (ka < 0 || kb < 0) continue;
+        const [xa, xb] = [a.points[ka].x, b.points[kb].x];
+        if (xa === xb) continue;
+        const before = crossings([a, b]);
+        if (before === 0) continue;
+        moveLane(a, ka, xb);
+        moveLane(b, kb, xa);
+        const moved = [a.points.slice(ka - 1, ka + 3), b.points.slice(kb - 1, kb + 3)].flatMap((pts) => pts.slice(1).map((q, n) => [pts[n], q] as Seg));
+        if (crossings([a, b]) < before && !moved.some((s) => hitsNode(s, leaves))) continue;
+        // Not an improvement: put them back.
+        moveLane(a, ka, xa);
+        moveLane(b, kb, xb);
+      }
+  }
+}
 
 /** Horizontal jogs narrower than this between two vertical runs are straightened out. */
 const MAX_JOG = 16;
