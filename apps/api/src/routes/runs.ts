@@ -2,13 +2,25 @@ import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { FlowGraph, RunState } from '@ways/schema';
-import { advance, coercePrefill, getChecklistItems, getInputFields, goBack, initialState, pathVariables, previousStep, RunError } from '@ways/engine';
+import {
+  coercePrefill,
+  editableVariables,
+  getChecklistItems,
+  initialState,
+  pathVariables,
+  RunError,
+  runAdvance,
+  runBack,
+  runPreviousStep,
+  type GraphSource,
+} from '@ways/engine';
 import { prisma } from '../db';
 import { type AuthUser, requireUser } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { audit } from '../lib/events';
 import { atLeast, loadWay } from '../lib/permissions';
 import { withLayoutMode } from '../lib/graph';
+import { displayGraph, runGraphSource } from '../lib/subflows';
 import { parse } from '../lib/validate';
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
@@ -24,7 +36,26 @@ async function loadRun(user: AuthUser, id: string, write: boolean) {
     if (!atLeast(level, 'edit')) throw notFound('Run not found');
   }
   if (write && run.status !== 'in_progress') throw conflict('This run is finished and read-only');
-  return { run, graph: run.version.graph as unknown as FlowGraph, state: run.state as unknown as RunState };
+  const rootGraph = run.version.graph as unknown as FlowGraph;
+  const state = run.state as unknown as RunState;
+  const src = runGraphSource(rootGraph);
+  // The graph of the frame the follower is in (the run's Way, or a sub-flow).
+  const graph = await Promise.resolve(src.graphOf(state.way)).catch(engineError);
+  return { run, rootGraph, graph, state, src };
+}
+
+/** Breadcrumb of the calling Ways (outermost first), each with its chart and path, for the runner. */
+async function callerTrail(src: GraphSource, state: RunState, rootTitle: string, rootLayout: string) {
+  return Promise.all(
+    (state.stack ?? []).map(async (f) => ({
+      title: f.way?.title ?? rootTitle,
+      wayId: f.way?.wayId ?? null,
+      version: f.way?.version ?? null,
+      graph: await displayGraph(src, f.way, rootLayout),
+      path: f.path,
+      edgePath: f.edgePath,
+    })),
+  );
 }
 
 function context(user: { name: string; email: string }, run: { startedAt: Date }) {
@@ -57,7 +88,8 @@ export async function runRoutes(app: FastifyInstance) {
     if (body.prefillFromRunId) {
       const prev = await prisma.run.findUnique({ where: { id: body.prefillFromRunId }, include: { version: true } });
       if (!prev || prev.userId !== user.id) throw notFound('Previous run not found');
-      prefill = pathVariables(prev.version.graph as unknown as FlowGraph, prev.state as unknown as RunState);
+      const prevState = prev.state as unknown as RunState;
+      prefill = pathVariables(prev.version.graph as unknown as FlowGraph, prevState.stack?.length ? prevState.stack[0] : prevState);
     }
     if (body.variables) prefill = { ...prefill, ...coercePrefill(graph, body.variables) };
     let state: RunState;
@@ -88,9 +120,9 @@ export async function runRoutes(app: FastifyInstance) {
       orderBy: { updatedAt: 'desc' },
       take: 200,
     });
-    return runs.map((r) => {
+    return Promise.all(runs.map(async (r) => {
       const state = r.state as unknown as RunState;
-      const graph = r.version.graph as unknown as FlowGraph;
+      const graph = await Promise.resolve(runGraphSource(r.version.graph as unknown as FlowGraph).graphOf(state.way)).catch(() => r.version.graph as unknown as FlowGraph);
       const current = graph.nodes.find((n) => n.id === state.path[state.path.length - 1]);
       return {
         id: r.id,
@@ -100,19 +132,19 @@ export async function runRoutes(app: FastifyInstance) {
         latestVersion: r.way.latestVersion,
         status: r.status,
         outcome: r.outcome,
-        currentStepTitle: current?.title,
-        stepsVisited: state.path.length,
+        currentStepTitle: state.way ? `${current?.title} (in ${state.way.title})` : current?.title,
+        stepsVisited: state.path.length + (state.stack ?? []).reduce((n, f) => n + f.path.length, 0),
         startedAt: r.startedAt,
         updatedAt: r.updatedAt,
         completedAt: r.completedAt,
       };
-    });
+    }));
   });
 
   app.get('/runs/:id', async (req) => {
     const user = requireUser(req);
     const { id } = req.params as { id: string };
-    const { run, graph, state } = await loadRun(user, id, false);
+    const { run, graph, state, src } = await loadRun(user, id, false);
     const events = await prisma.runEvent.findMany({ where: { runId: id }, orderBy: { at: 'asc' } });
     const owner = run.userId === user.id ? user : await prisma.user.findUniqueOrThrow({ where: { id: run.userId } });
     return {
@@ -127,9 +159,10 @@ export async function runRoutes(app: FastifyInstance) {
       completedAt: run.completedAt,
       userName: owner.name,
       isOwner: run.userId === user.id,
-      graph: withLayoutMode(graph, run.way.layoutMode),
+      graph: state.way ? await displayGraph(src, state.way, run.way.layoutMode) : withLayoutMode(graph, run.way.layoutMode),
+      trail: await callerTrail(src, state, run.way.title, run.way.layoutMode),
       state,
-      previousStep: previousStep(graph, state),
+      previousStep: await runPreviousStep(src, state).catch(engineError),
       context: context(owner, run),
       events,
     };
@@ -140,7 +173,7 @@ export async function runRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const { graph, state } = await loadRun(user, id, true);
     const body = parse(z.object({ variables: z.record(z.unknown()).optional(), checklist: z.record(z.boolean()).optional() }), req.body);
-    const keys = new Set(graph.nodes.flatMap((n) => getInputFields(n.content).map((f) => f.key)));
+    const keys = editableVariables(graph, state);
     const itemIds = new Set(graph.nodes.flatMap((n) => getChecklistItems(n.content).map((i) => i.id)));
     const next: RunState = { ...state, variables: { ...state.variables }, checklist: { ...state.checklist } };
     for (const [k, v] of Object.entries(body.variables ?? {})) if (keys.has(k)) next.variables[k] = v;
@@ -152,11 +185,11 @@ export async function runRoutes(app: FastifyInstance) {
   app.post('/runs/:id/advance', async (req) => {
     const user = requireUser(req);
     const { id } = req.params as { id: string };
-    const { run, graph, state } = await loadRun(user, id, true);
+    const { run, state, src } = await loadRun(user, id, true);
     const { edgeId } = parse(z.object({ edgeId: z.string().optional() }), req.body ?? {});
-    let result: ReturnType<typeof advance>;
+    let result: Awaited<ReturnType<typeof runAdvance>>;
     try {
-      result = advance(graph, state, edgeId, context(user, run));
+      result = await runAdvance(src, state, edgeId, context(user, run));
     } catch (e) {
       engineError(e);
     }
@@ -175,25 +208,38 @@ export async function runRoutes(app: FastifyInstance) {
       }),
     ]);
     if (complete) await audit(user.id, 'run.completed', 'run', id, { outcome: complete.data?.outcome });
-    return { state: result.state, transitions: result.transitions, status: complete ? 'completed' : 'in_progress', previousStep: previousStep(graph, result.state) };
+    return {
+      state: result.state,
+      transitions: result.transitions,
+      status: complete ? 'completed' : 'in_progress',
+      previousStep: await runPreviousStep(src, result.state),
+      ...(await frameView(src, state, result.state, run)),
+    };
   });
+
+  /** When the move changed frame (entered/left a sub-flow), the new frame's chart and breadcrumb. */
+  async function frameView(src: GraphSource, before: RunState, after: RunState, run: { way: { title: string; layoutMode: string } }) {
+    const same = (before.stack?.length ?? 0) === (after.stack?.length ?? 0) && before.way?.wayId === after.way?.wayId && before.way?.version === after.way?.version;
+    if (same) return {};
+    return { graph: await displayGraph(src, after.way, run.way.layoutMode), trail: await callerTrail(src, after, run.way.title, run.way.layoutMode) };
+  }
 
   app.post('/runs/:id/back', async (req) => {
     const user = requireUser(req);
     const { id } = req.params as { id: string };
-    const { graph, state } = await loadRun(user, id, true);
+    const { run, state, src } = await loadRun(user, id, true);
     const { nodeId } = parse(z.object({ nodeId: z.string() }), req.body);
     let next: RunState;
     try {
-      next = goBack(graph, state, nodeId);
+      next = await runBack(src, state, nodeId);
     } catch (e) {
       engineError(e);
     }
     await prisma.$transaction([
       prisma.run.update({ where: { id }, data: { state: json(next), updatedAt: new Date() } }),
-      prisma.runEvent.create({ data: { runId: id, type: 'back', nodeId, data: json({ from: state.path[state.path.length - 1] }) } }),
+      prisma.runEvent.create({ data: { runId: id, type: 'back', nodeId: next.path[next.path.length - 1], data: json({ from: state.path[state.path.length - 1], target: nodeId, depth: next.stack?.length ?? 0 }) } }),
     ]);
-    return { state: next, previousStep: previousStep(graph, next) };
+    return { state: next, previousStep: await runPreviousStep(src, next), ...(await frameView(src, state, next, run)) };
   });
 
   app.post('/runs/:id/abandon', async (req) => {

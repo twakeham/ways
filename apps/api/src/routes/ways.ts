@@ -12,6 +12,7 @@ import { approveReview, DIRECT_COMMENT, hasChanges } from './reviews';
 import { atLeast, canViewWay, folderAccess, loadWay, requireFolder } from '../lib/permissions';
 import { assertNameFree, folderPaths, loadFolderPaths, rememberPath, resolvePath, wayPath } from '../lib/paths';
 import { withLayoutMode } from '../lib/graph';
+import { reachableWays, subflowInfos, validateWay } from '../lib/subflows';
 import { storage } from '../lib/storage';
 import { parse } from '../lib/validate';
 
@@ -346,7 +347,35 @@ export async function wayRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     await loadWay(user, id, 'edit');
     const draft = await prisma.draft.findUniqueOrThrow({ where: { wayId: id } });
-    return validateGraph(draft.graph as unknown as FlowGraph);
+    return validateWay(id, draft.graph as unknown as FlowGraph);
+  });
+
+  /** For the editor: what each called Way (latest published) offers — inputs, outcomes and the Ways it calls. */
+  app.get('/ways/:id/subflow-info', async (req) => {
+    const user = requireUser(req);
+    const { id } = req.params as { id: string };
+    await loadWay(user, id, 'edit');
+    const ids = String((req.query as { ids?: string }).ids ?? '').split(',').filter(Boolean).slice(0, 50);
+    return subflowInfos(ids);
+  });
+
+  /**
+   * A called Way's graph (latest published, or `?version=`), for previews and Browse steps. Allowed when
+   * it is reachable through sub-flows from this Way's latest version (or its draft, for editors).
+   */
+  app.get('/ways/:id/subflow-graph/:calledId', async (req) => {
+    const user = requireUser(req);
+    const { id, calledId } = req.params as { id: string; calledId: string };
+    const { way, level } = await loadWay(user, id);
+    const roots: FlowGraph[] = [];
+    if (way.latestVersion) roots.push((await prisma.version.findUniqueOrThrow({ where: { wayId_number: { wayId: id, number: way.latestVersion } } })).graph as unknown as FlowGraph);
+    if (atLeast(level, 'edit')) roots.push((await prisma.draft.findUniqueOrThrow({ where: { wayId: id } })).graph as unknown as FlowGraph);
+    if (!(await reachableWays(roots)).has(calledId)) throw notFound('Sub-flow not found');
+    const target = await prisma.way.findUnique({ where: { id: calledId }, select: { latestVersion: true, layoutMode: true, status: true } });
+    const number = Number((req.query as { version?: string }).version) || target?.latestVersion;
+    const v = number ? await prisma.version.findUnique({ where: { wayId_number: { wayId: calledId, number } } }) : null;
+    if (!v || (!(req.query as { version?: string }).version && target?.status !== 'active')) throw notFound('This sub-flow is not published');
+    return { way: { wayId: calledId, version: v.number, title: v.title }, graph: withLayoutMode(v.graph as unknown as FlowGraph, target?.layoutMode ?? 'auto') };
   });
 
   app.post('/ways/:id/draft/lock', async (req) => {

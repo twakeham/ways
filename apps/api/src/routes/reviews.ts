@@ -11,6 +11,7 @@ import { archivedFolderIds, atLeast, folderLevels, loadWay } from '../lib/permis
 import { folderMap, responsibleName, responsibleNamer, reviewLeadDays, reviewSchedule, type ReviewSettings } from '../lib/review';
 import { parse } from '../lib/validate';
 import { refreshSearchText } from './ways';
+import { validateWay } from '../lib/subflows';
 
 /** Whether a graph/title differs from a published version (ignoring layout-only moves). */
 export async function hasChanges(wayId: string, versionNumber: number, graph: FlowGraph, title: string) {
@@ -95,7 +96,7 @@ export async function reviewRoutes(app: FastifyInstance) {
       throw conflict('Someone else is editing this draft');
     if (periodic && !way.latestVersion) throw badRequest('Only published Ways can have a periodic review');
     const graph = draft.graph as unknown as FlowGraph;
-    const issues = validateGraph(graph);
+    const issues = await validateWay(id, graph);
     if (hasErrors(issues)) throw badRequest('Fix the validation errors before submitting', issues);
     // A periodic review may have no changes (it's then a sign-off); ordinary submissions must change something.
     if (way.latestVersion && !periodic && !(await hasChanges(id, way.latestVersion, graph, way.title))) throw badRequest('There are no changes since the published version');
