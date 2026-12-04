@@ -1,6 +1,6 @@
 import type { ElkExtendedEdge, ElkNode, ElkPoint } from 'elkjs/lib/elk-api';
 import type { FlowGraph, FlowNode } from '@ways/schema';
-import { COLLAPSED_GROUP, edgeLabel } from './convert';
+import { bundleLabel, COLLAPSED_GROUP, edgeLabel } from './convert';
 import { nodeSize } from './nodeSize';
 
 let elkPromise: Promise<{ layout: (g: ElkNode) => Promise<ElkNode> }> | null = null;
@@ -39,8 +39,15 @@ export interface EdgeRoute {
   target: string;
   points: { x: number; y: number }[];
   label?: { x: number; y: number; w: number; h: number };
-  /** Both endpoints are hidden inside the same collapsed group. */
+  /** Both endpoints are hidden inside the same collapsed group, or the edge is drawn as part of a bundle. */
   hidden?: boolean;
+  /**
+   * Set on the one edge drawn for several connections that a collapsed group merges onto the same
+   * visible source and target: the ids of every connection in the bundle (this one first).
+   */
+  bundle?: string[];
+  /** Set on the other members of a bundle: the id of the edge that is drawn for them. */
+  bundledInto?: string;
 }
 
 export interface LayoutResult {
@@ -151,6 +158,9 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
   };
 
   const routes = new Map<string, EdgeRoute>();
+  const elkEdges = new Map<string, ElkExtendedEdge>();
+  /** Visible "source>target" -> the edge drawn for connections re-targeted onto a collapsed group. */
+  const bundleRep = new Map<string, string>();
   const orderedEdges = graph.edges
     .map((e, i) => ({ e, i }))
     .sort((a, b) => (rank.get(a.e.source) ?? Infinity) - (rank.get(b.e.source) ?? Infinity) || a.i - b.i)
@@ -163,6 +173,18 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
       routes.set(e.id, { source, target, points: [], hidden: true });
       continue;
     }
+    // Connections that a collapsed group merges onto the same visible endpoints are drawn once.
+    if (source !== e.source || target !== e.target) {
+      const key = `${source}>${target}`;
+      const rep = bundleRep.get(key);
+      if (rep) {
+        const r = routes.get(rep)!;
+        r.bundle = [...(r.bundle ?? [rep]), e.id];
+        routes.set(e.id, { source, target, points: [], hidden: true, bundledInto: rep });
+        continue;
+      }
+      bundleRep.set(key, e.id);
+    }
     const text = edgeLabel(e);
     const edge: ElkExtendedEdge = {
       id: e.id,
@@ -174,7 +196,21 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
     const targetAncestors = new Set(ancestors(target));
     const lca = ancestors(source).find((a) => targetAncestors.has(a));
     (elkById.get(lca ?? '')?.edges ?? root.edges!).push(edge);
+    elkEdges.set(e.id, edge);
     routes.set(e.id, { source, target, points: [] });
+  }
+
+  // Bundle labels: the shared label, or "N paths". Reserve room for the runner's "<taken label> +N" too.
+  const edgeById = new Map(graph.edges.map((e) => [e.id, e]));
+  for (const [id, route] of routes) {
+    if (!route.bundle) continue;
+    const labels = route.bundle.map((m) => edgeLabel(edgeById.get(m)!));
+    const same = labels.every((l) => l && l === labels[0]);
+    const text = same ? labels[0]! : bundleLabel(labels.length);
+    const widest = [text, ...labels.map((l) => `${l ?? bundleLabel(labels.length)} +${labels.length - 1}`)]
+      .map((t) => labelSize(t))
+      .reduce((a, b) => (b.width > a.width ? b : a));
+    elkEdges.get(id)!.labels = [{ text, ...widest }];
   }
 
   const result = await (await getElk()).layout(root);

@@ -34,6 +34,22 @@ function Chart({ graph, nodeExtra, edgeExtra, onNodeClick, focusNodeId, showNote
   });
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
+  // Expand the group(s) containing the focused step so it is visible; other groups keep their state.
+  useEffect(() => {
+    if (!focusNodeId) return;
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const open: Record<string, boolean> = {};
+    let p = byId.get(focusNodeId)?.parentId;
+    for (let guard = 0; p && guard < 50; guard++) {
+      open[p] = false;
+      p = byId.get(p)?.parentId;
+    }
+    setCollapsed((c) => {
+      const isCollapsed = (id: string) => c[id] ?? byId.get(id)?.group?.collapsed ?? false;
+      return Object.keys(open).some(isCollapsed) ? { ...c, ...open } : c;
+    });
+  }, [focusNodeId, graph]);
+
   const view = useMemo<FlowGraph>(
     () => ({
       ...graph,

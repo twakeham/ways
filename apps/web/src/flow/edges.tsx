@@ -91,6 +91,7 @@ export const RoutedEdge = memo((props: EdgeProps<RFEdge>) => {
               data?.emphasis === 'dim' && 'opacity-40',
             )}
             style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
+            title={data?.bundleTitle}
           >
             {label}
           </div>

@@ -77,7 +77,7 @@ Each Way has a **layout mode** (`graph.layout.mode`), switchable in the editor t
   - a step's successor sits directly beneath it, centred;
   - a decision's options fan out evenly beneath it, left-to-right in the order they were created, with the decision centred above;
   - nodes follow flow order from Start (depth-first), so loop-back connections route around the side instead of reordering the chart;
-  - groups wrap their contents; collapsed groups become a single node and connections attach to it.
+  - groups wrap their contents; collapsed groups become a single node and connections attach to it. Connections that a collapsed group merges onto the same visible start and end are drawn as **one** connection: labelled with their shared label or "N paths" (hovering lists the individual labels); in the runner, if one of them was taken it is drawn as taken and labelled "<taken label> +N". Bundled connections can't be selected in the editor — expand the group to edit them.
   Authors can still drag a node onto/off a group to change grouping; other drags snap back.
 - **Manual**: node positions are stored and dragged freely; **Tidy up** applies the auto rules once.
 
@@ -194,6 +194,7 @@ Draft ──submit──▶ In Review ──approve──▶ Published vN (immut
 
 - **Left panel: flowchart** (React Flow, read-only), resizable and collapsible.
   - Whole flow shown; on opening/resuming a run and on every transition (Next, decision option, Back, automatic jump, or clicking a node to preview it) the chart smoothly pans and zooms so that node is centred at a fixed 1.25× zoom (a node inside a collapsed group centres on the group). If the follower pans/zooms the chart themselves, their view is kept until the next transition; otherwise the node stays centred when the chart pane is resized. The same applies to "Browse steps".
+  - Moving to a step inside a collapsed group expands that group (and any enclosing groups); other groups keep their state, and followers can still collapse/expand groups themselves.
   - **Current** node highlighted; **visited** nodes shaded; **taken path** drawn bold; untaken branches dimmed.
   - Clicking a **visited** node navigates back to it (recorded in the run history; subsequent path is re-evaluated as the follower proceeds).
   - Clicking an **unvisited** node opens a **read-only preview** of its content (clearly marked "Preview — not part of your run"), with a "Return to current step" action. Inputs/checklists are disabled in preview.

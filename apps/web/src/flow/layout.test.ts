@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FlowEdge, FlowGraph, FlowNode } from '@ways/schema';
 import { computeLayout, layoutKey, SOCKET_RADIUS, type LayoutResult } from './layout';
 import { MIN_HEIGHT, nodeSize } from './nodeSize';
+import { toRFEdges, withRoutes } from './convert';
 
 const node = (id: string, type: FlowNode['type'] = 'step', extra: Partial<FlowNode> = {}): FlowNode => ({ id, type, title: id, position: { x: 0, y: 0 }, ...extra });
 const edge = (source: string, target: string, label?: string): FlowEdge => ({ id: `${source}-${target}`, source, target, ...(label ? { label } : {}) });
@@ -123,5 +124,41 @@ describe('computeLayout', () => {
     const grown = { ...g, nodes: [g.nodes[0], { ...g.nodes[1], title: 'A much longer title that has to wrap over several lines of the box' }] };
     expect(layoutKey(renamed)).toBe(layoutKey(g));
     expect(layoutKey(grown)).not.toBe(layoutKey(g));
+  });
+
+  describe('collapsed group bundling', () => {
+    // A decision inside a collapsed group with three options: two lead to x, one to y.
+    const bundledGraph = () =>
+      graph(
+        [
+          node('s', 'start'),
+          node('grp', 'group', { group: { collapsed: true } }),
+          node('d', 'decision', { parentId: 'grp', decision: { mode: 'manual' } }),
+          node('x'),
+          node('y'),
+          node('e', 'end'),
+        ],
+        [edge('s', 'd'), edge('d', 'x', 'Residential'), edge('d', 'x', 'Yes'), edge('d', 'y', 'No'), edge('x', 'e'), edge('y', 'e')].map((e, i) => ({ ...e, id: `e${i}` })),
+      );
+
+    it('draws connections merged onto the same endpoints as one edge', async () => {
+      const l = await computeLayout(bundledGraph());
+      expect(l.edges.get('e1')).toMatchObject({ source: 'grp', target: 'x', bundle: ['e1', 'e2'] });
+      expect(l.edges.get('e1')!.hidden).toBeFalsy();
+      expect(l.edges.get('e2')).toMatchObject({ hidden: true, bundledInto: 'e1' });
+      // A single connection to another target is not bundled.
+      expect(l.edges.get('e3')!.bundle).toBeUndefined();
+      expect(l.edges.get('e3')!.hidden).toBeFalsy();
+    });
+
+    it('labels a bundle with its count, or with the taken path in the runner', async () => {
+      const g = bundledGraph();
+      const l = await computeLayout(g);
+      const plain = withRoutes(toRFEdges(g), l).find((e) => e.id === 'e1')!;
+      expect(plain).toMatchObject({ label: '2 paths', selectable: false, data: { bundleTitle: 'Residential · Yes' } });
+
+      const taken = withRoutes(toRFEdges(g, (e) => (e.id === 'e2' ? { data: { edge: e, emphasis: 'taken' } } : {})), l).find((e) => e.id === 'e1')!;
+      expect(taken).toMatchObject({ label: 'Yes +1', data: { emphasis: 'taken' } });
+    });
   });
 });

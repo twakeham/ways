@@ -20,7 +20,7 @@ export interface WayNodeData extends Record<string, unknown> {
 }
 
 export type RFNode = Node<WayNodeData>;
-export type RFEdgeData = { edge: FlowEdge; route?: EdgeRoute; emphasis?: 'taken' | 'dim' };
+export type RFEdgeData = { edge: FlowEdge; route?: EdgeRoute; emphasis?: 'taken' | 'dim'; bundleTitle?: string };
 export type RFEdge = Edge<RFEdgeData>;
 
 /** Every node shares one width so chains line up; heights grow with the title (see nodeSize). */
@@ -80,6 +80,9 @@ export function toRFNodes(graph: FlowGraph, extra: (n: FlowNode) => Partial<WayN
   return sortParentsFirst(graph.nodes).map((n) => toRFNode(n, byId, extra(n)));
 }
 
+/** Label for a bundle of connections (see withRoutes) whose labels differ. */
+export const bundleLabel = (count: number) => `${count} paths`;
+
 export function edgeLabel(e: FlowEdge): string | undefined {
   if (e.label?.trim()) return e.label;
   if (e.isDefault) return 'otherwise';
@@ -120,11 +123,38 @@ export function withLayout(nodes: RFNode[], layout: LayoutResult): RFNode[] {
 
 /** Draws edges along their computed routes (re-targeted to collapsed groups where needed). */
 export function withRoutes(edges: RFEdge[], layout: LayoutResult): RFEdge[] {
+  const byId = new Map(edges.map((e) => [e.id, e]));
   return edges.map((e) => {
     const route = layout.edges.get(e.id);
     if (!route) return e;
-    return { ...e, type: 'routed', source: route.source, target: route.target, hidden: e.hidden || !!route.hidden, data: { ...e.data!, route } };
+    const routed: RFEdge = { ...e, type: 'routed', source: route.source, target: route.target, hidden: e.hidden || !!route.hidden, data: { ...e.data!, route } };
+    return route.bundle ? bundled(routed, route.bundle.map((id) => byId.get(id)).filter((m): m is RFEdge => !!m)) : routed;
   });
+}
+
+/**
+ * The single edge drawn for a bundle of connections merged by a collapsed group. It is labelled with
+ * the shared label or "N paths" (hover lists them), and shows as taken if any member was taken.
+ */
+function bundled(edge: RFEdge, members: RFEdge[]): RFEdge {
+  const labels = members.map((m) => (m.data?.edge ? edgeLabel(m.data.edge) : undefined));
+  const same = labels.every((l) => l && l === labels[0]);
+  const taken = members.find((m) => m.data?.emphasis === 'taken');
+  const takenLabel = taken?.data?.edge ? edgeLabel(taken.data.edge) : undefined;
+  const label = taken && !same ? `${takenLabel ?? bundleLabel(members.length)} +${members.length - 1}` : same ? labels[0] : bundleLabel(members.length);
+  return {
+    ...edge,
+    ...(taken ? { className: taken.className, zIndex: taken.zIndex, style: { ...edge.style, ...taken.style } } : {}),
+    label,
+    // Selecting or deleting would act on only one of the hidden connections; expand the group to edit them.
+    selectable: false,
+    deletable: false,
+    data: {
+      ...edge.data!,
+      ...(taken ? { emphasis: 'taken' as const } : {}),
+      bundleTitle: labels.map((l) => l ?? '(unlabelled)').join(' · '),
+    },
+  };
 }
 
 export function fromRF(nodes: RFNode[], edges: RFEdge[], layoutMode: LayoutMode = 'auto'): FlowGraph {
