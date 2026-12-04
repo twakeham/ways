@@ -88,10 +88,12 @@ export const flowNodeSchema = z.object({
   end: z.object({ outcome: z.string() }).optional(),
   subflow: z
     .object({
-      wayId: z.string(),
-      version: z.union([z.number(), z.literal('latest')]),
-      inMap: z.record(z.string()).default({}),
-      outMap: z.record(z.string()).default({}),
+      /** The called Way ('' until chosen). Its latest published version is used when a follower enters. */
+      wayId: z.string().default(''),
+      /** Parameters: a called-Way input variable supplied with a fixed value or a parent variable's value. */
+      inputs: z.array(z.object({ key: z.string(), source: z.enum(['value', 'variable']), value: z.unknown() })).default([]),
+      /** Return values: a sub-flow variable (or "outcome") assigned to a parent variable. */
+      outputs: z.array(z.object({ from: z.string(), to: z.string() })).default([]),
     })
     .optional(),
   group: z.object({ collapsed: z.boolean(), color: z.string().optional() }).optional(),
@@ -156,8 +158,15 @@ export interface ValidationIssue {
 
 export type RunStatus = 'in_progress' | 'completed' | 'abandoned';
 
-/** Persisted per-run state that the engine operates on. */
-export interface RunState {
+/** Identifies the Way version a sub-flow frame runs (absent for the run's own Way). */
+export interface FrameWay {
+  wayId: string;
+  version: number;
+  title: string;
+}
+
+/** One level of a run: position, answers and ticks within one Way's graph. */
+export interface RunFrame {
   /** Node ids from Start to the current node (current = last). */
   path: string[];
   /** Edge ids taken between consecutive path nodes (length = path.length - 1). */
@@ -165,4 +174,16 @@ export interface RunState {
   variables: Record<string, unknown>;
   /** checklist item id -> ticked */
   checklist: Record<string, boolean>;
+  /** Present when this frame is a sub-flow. */
+  way?: FrameWay;
+  /** Variables supplied by the calling Way (read-only for the follower). */
+  locked?: string[];
+  /** Finished sub-flows, keyed by the path index of their Sub-flow node (kept so Back can re-enter them). */
+  returned?: Record<string, RunFrame>;
+}
+
+/** Persisted per-run state that the engine operates on: the current frame plus its callers. */
+export interface RunState extends RunFrame {
+  /** Calling frames, outermost first (empty/absent when not inside a sub-flow). */
+  stack?: RunFrame[];
 }

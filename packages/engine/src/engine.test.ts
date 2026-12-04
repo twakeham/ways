@@ -15,6 +15,12 @@ import {
   renderTemplate,
   RunError,
   validateGraph,
+  runAdvance,
+  runBack,
+  runPreviousStep,
+  isRunComplete,
+  BACK_TO_CALLER,
+  MAX_SUBFLOW_DEPTH,
 } from './index';
 
 const doc = (...content: any[]) => ({ type: 'doc', content });
@@ -278,5 +284,128 @@ describe('coercePrefill', () => {
     expect(coercePrefill(graph, { name: '', count: '3', urgent: 'maybe', os: 'Linux', apps: 'Notepad', when: '14/12/2026' })).toEqual({});
     expect(coercePrefill(graph, { count: 'abc' })).toEqual({});
     expect(coercePrefill(graph, { urgent: '0' })).toEqual({ urgent: false });
+  });
+});
+describe('sub-flows', () => {
+  const at = { x: 0, y: 0 };
+  /** Child: Start -> Check (device, note) -> auto route -> Fixed | Escalate */
+  const child = (): FlowGraph => ({
+    schemaVersion: 1,
+    nodes: [
+      { id: 'cs', type: 'start', title: 'Start', position: at },
+      { id: 'check', type: 'input', title: 'Check', position: at, content: doc(input('device', { type: 'select', options: ['Mac', 'Windows'], required: true }), input('note')) },
+      { id: 'route', type: 'decision', title: 'Route', decision: { mode: 'automatic' }, position: at },
+      { id: 'fixed', type: 'end', title: 'Fixed', end: { outcome: 'Fixed' }, position: at },
+      { id: 'esc', type: 'end', title: 'Escalate', end: { outcome: 'Escalate' }, position: at },
+    ],
+    edges: [
+      { id: 'c1', source: 'cs', target: 'check' },
+      { id: 'c2', source: 'check', target: 'route' },
+      { id: 'c3', source: 'route', target: 'fixed', condition: 'device == "Mac"' },
+      { id: 'c4', source: 'route', target: 'esc', isDefault: true },
+    ],
+  });
+  /** Parent: Start -> Ask(os) -> Call child (device <- os; result <- outcome, note <- note) -> Fixed: done | Escalate: escalate */
+  const parent = (): FlowGraph => ({
+    schemaVersion: 1,
+    nodes: [
+      { id: 'start', type: 'start', title: 'Start', position: at },
+      { id: 'ask', type: 'input', title: 'Which OS?', position: at, content: doc(input('os', { type: 'select', options: ['Mac', 'Windows'], required: true })) },
+      {
+        id: 'call',
+        type: 'subflow',
+        title: 'Troubleshoot',
+        position: at,
+        subflow: { wayId: 'child', inputs: [{ key: 'device', source: 'variable', value: 'os' }], outputs: [{ from: 'outcome', to: 'result' }, { from: 'note', to: 'note' }] },
+      },
+      { id: 'done', type: 'end', title: 'Done', end: { outcome: 'Resolved' }, position: at },
+      { id: 'escalate', type: 'end', title: 'Escalated', end: { outcome: 'Escalated' }, position: at },
+    ],
+    edges: [
+      { id: 'p1', source: 'start', target: 'ask' },
+      { id: 'p2', source: 'ask', target: 'call' },
+      { id: 'p3', source: 'call', target: 'done', label: 'Fixed' },
+      { id: 'p4', source: 'call', target: 'escalate', label: 'Escalate' },
+    ],
+  });
+  const way = { wayId: 'child', version: 3, title: 'Troubleshoot device' };
+  const src = (g = child()) => ({ graphOf: (w?: { wayId: string }) => (w ? g : parent()), latest: async () => ({ way, graph: g }) });
+  const ask = async (os: string) => {
+    let s: RunState = initialState(parent());
+    s = (await runAdvance(src(), s, undefined)).state;
+    return { ...s, variables: { ...s.variables, os } };
+  };
+
+  it('enters the sub-flow with locked parameters and returns values, following the matching exit', async () => {
+    const s = await ask('Mac');
+    const entered = await runAdvance(src(), s, undefined);
+    expect(entered.state).toMatchObject({ way, path: ['cs'], variables: { device: 'Mac' }, locked: ['device'] });
+    expect(entered.state.stack).toHaveLength(1);
+    expect(entered.transitions.map((t) => t.type)).toEqual(['enter', 'enter_subflow']);
+
+    let r = await runAdvance(src(), entered.state, undefined);
+    r = await runAdvance(src(), { ...r.state, variables: { ...r.state.variables, note: 'Rebooted' } }, undefined);
+    expect(r.state.way).toBeUndefined();
+    expect(r.state.stack).toEqual([]);
+    expect(r.state.path).toEqual(['start', 'ask', 'call', 'done']);
+    expect(r.state.variables).toMatchObject({ os: 'Mac', result: 'Fixed', note: 'Rebooted' });
+    expect(r.transitions.map((t) => t.type)).toEqual(['enter', 'auto_decision', 'return_subflow', 'enter', 'complete']);
+    expect(r.transitions[0].data).toMatchObject({ depth: 1, wayTitle: 'Troubleshoot device' });
+    expect(isRunComplete(parent(), r.state)).toBe(true);
+  });
+
+  it('lets the follower choose when no exit matches the outcome', async () => {
+    const g = child();
+    g.nodes.find((n) => n.id === 'esc')!.end = { outcome: 'Something else' };
+    let r = await runAdvance(src(g), await ask('Windows'), undefined);
+    r = await runAdvance(src(g), r.state, undefined);
+    r = await runAdvance(src(g), r.state, undefined);
+    expect(r.state.path.at(-1)).toBe('call');
+    await expect(runAdvance(src(g), r.state, undefined)).rejects.toThrow(/Choose/);
+    expect((await runAdvance(src(g), r.state, 'p4')).state.path.at(-1)).toBe('escalate');
+  });
+
+  it('goes back across the boundary: out of the sub-flow, and back into a finished one', async () => {
+    const entered = (await runAdvance(src(), await ask('Mac'), undefined)).state;
+    expect(await runPreviousStep(src(), entered)).toBe(BACK_TO_CALLER);
+    const out = await runBack(src(), entered, BACK_TO_CALLER);
+    expect(out).toMatchObject({ path: ['start', 'ask'], stack: [] });
+    expect(out.way).toBeUndefined();
+
+    let r = await runAdvance(src(), (await runAdvance(src(), entered, undefined)).state, undefined);
+    expect(r.state.path.at(-1)).toBe('done');
+    expect(await runPreviousStep(src(), r.state)).toBe('call');
+    const back = await runBack(src(), r.state, 'call');
+    expect(back).toMatchObject({ way, path: ['cs', 'check'], variables: { device: 'Mac' } });
+    expect(back.stack![0].path).toEqual(['start', 'ask', 'call']);
+    // Finishing again returns as before.
+    r = await runAdvance(src(), back, undefined);
+    expect(r.state.path).toEqual(['start', 'ask', 'call', 'done']);
+  });
+
+  it('limits nesting depth', async () => {
+    const loop = parent();
+    const deep = { graphOf: () => loop, latest: async () => ({ way: { ...way, wayId: 'self' }, graph: loop }) };
+    let s: RunState = { ...(await ask('Mac')), stack: Array.from({ length: MAX_SUBFLOW_DEPTH }, () => ({ path: ['start'], edgePath: [], variables: {}, checklist: {} })) };
+    await expect(runAdvance(deep, s, undefined)).rejects.toThrow(/nested/);
+  });
+
+  it('validates sub-flow nodes against the called Way', () => {
+    const info = { title: 'Troubleshoot device', inputs: [{ key: 'device', label: 'Device', type: 'select' as const, options: ['Mac', 'Windows'] }, { key: 'note', label: 'Note', type: 'text' as const }], outcomes: ['Fixed', 'Escalate'], calls: [] };
+    const codes = (g: FlowGraph, opts = {}) => validateGraph(g, opts).map((i) => i.code);
+    expect(codes(parent(), { wayId: 'parent', subflows: { child: info } })).toEqual([]);
+    expect(codes(parent(), { wayId: 'parent', subflows: { child: null } })).toContain('subflow-unpublished');
+    expect(codes(parent(), { wayId: 'parent', subflows: { child: { ...info, calls: ['parent'] } } })).toContain('subflow-cycle');
+    const g = parent();
+    const node = g.nodes.find((n) => n.id === 'call')!;
+    node.subflow = { wayId: 'child', inputs: [{ key: 'device', source: 'value', value: 'Linux' }, { key: 'gone', source: 'value', value: 'x' }], outputs: [{ from: 'missing', to: 'x' }] };
+    g.edges.find((e) => e.id === 'p4')!.label = 'Nope';
+    expect(codes(g, { subflows: { child: info } })).toEqual(expect.arrayContaining(['subflow-input-value', 'subflow-input-unknown', 'subflow-output-unknown', 'subflow-exit-unknown']));
+    node.subflow = { wayId: '', inputs: [], outputs: [] };
+    expect(codes(g)).toContain('subflow-no-way');
+    // Return values define parent variables for later conditions/templates.
+    const h = parent();
+    h.nodes.find((n) => n.id === 'done')!.content = doc({ type: 'paragraph', content: [{ type: 'text', text: 'Result: {{result}}' }] });
+    expect(codes(h)).not.toContain('unknown-variable');
   });
 });

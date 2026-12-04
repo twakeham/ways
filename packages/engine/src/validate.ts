@@ -1,4 +1,4 @@
-import { VISITABLE_TYPES, type FlowEdge, type FlowGraph, type FlowNode, type ValidationIssue } from '@ways/schema';
+import { VISITABLE_TYPES, type FlowEdge, type FlowGraph, type FlowNode, type InputFieldAttrs, type ValidationIssue } from '@ways/schema';
 import { checkExpression, referencedVariables } from './expression';
 import { getChecklistItems, getInputFields, walkDoc } from './content';
 import { isBuiltinVariable, templateKeys } from './template';
@@ -12,11 +12,31 @@ export function outgoing(graph: FlowGraph, nodeId: string): FlowEdge[] {
   return graph.edges.filter((e) => e.source === nodeId);
 }
 
-/** Returns variable keys defined (via input fields) per node id. */
+/** Returns variable keys defined (via input fields, or a sub-flow's return values) per node id. */
 export function variablesByNode(graph: FlowGraph): Map<string, string[]> {
   const m = new Map<string, string[]>();
-  for (const n of graph.nodes) m.set(n.id, getInputFields(n.content).map((f) => f.key));
+  for (const n of graph.nodes) {
+    const keys = getInputFields(n.content).map((f) => f.key);
+    if (n.type === 'subflow') keys.push(...(n.subflow?.outputs ?? []).map((o) => o.to).filter(Boolean));
+    m.set(n.id, keys);
+  }
   return m;
+}
+
+/** What validation needs to know about a called Way (its latest published version). */
+export interface SubflowInfo {
+  title: string;
+  inputs: InputFieldAttrs[];
+  outcomes: string[];
+  /** Ways it calls, directly or through its own sub-flows (for cycle checks). */
+  calls: string[];
+}
+
+export interface ValidateOptions {
+  /** The Way being validated (for sub-flow cycle checks). */
+  wayId?: string;
+  /** Called Ways by id; null = missing or not published. When omitted, sub-flow targets aren't checked. */
+  subflows?: Record<string, SubflowInfo | null>;
 }
 
 /** BFS from `from` over edges, not entering nodes in `blocked`. */
@@ -35,7 +55,7 @@ function reachable(graph: FlowGraph, from: string, blocked: Set<string> = new Se
   return seen;
 }
 
-export function validateGraph(graph: FlowGraph): ValidationIssue[] {
+export function validateGraph(graph: FlowGraph, opts: ValidateOptions = {}): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const err = (code: string, message: string, ids: { nodeId?: string; edgeId?: string } = {}) =>
     issues.push({ level: 'error', code, message, ...ids });
@@ -105,7 +125,7 @@ export function validateGraph(graph: FlowGraph): ValidationIssue[] {
         if (out.length > 1) err('too-many-outgoing', `${name(n)} must have exactly one outgoing connection — use a Decision to branch`, { nodeId: n.id });
         break;
       case 'subflow':
-        err('subflow-unsupported', `Sub-flow ${name(n)}: sub-flows are not available yet`, { nodeId: n.id });
+        validateSubflow(n, out, graph, opts, err, warn, name(n));
         break;
       case 'decision': {
         const mode = n.decision?.mode ?? 'manual';
@@ -178,6 +198,7 @@ export function validateGraph(graph: FlowGraph): ValidationIssue[] {
       }
     }
     walkDoc(n.content, (c) => c.text && templateKeys(c.text).forEach((k) => refs.add(k)));
+    if (n.type === 'subflow') for (const m of n.subflow?.inputs ?? []) if (m.source === 'variable' && m.value) refs.add(String(m.value));
     for (const v of refs) {
       if (isBuiltinVariable(v)) continue;
       const root = v.split('.')[0];
@@ -198,3 +219,93 @@ export function validateGraph(graph: FlowGraph): ValidationIssue[] {
 }
 
 export const hasErrors = (issues: ValidationIssue[]) => issues.some((i) => i.level === 'error');
+
+type Report = (code: string, message: string, ids?: { nodeId?: string; edgeId?: string }) => void;
+
+function validateSubflow(n: FlowNode, out: FlowEdge[], graph: FlowGraph, opts: ValidateOptions, err: Report, warn: Report, name: string) {
+  const sf = n.subflow;
+  const at = { nodeId: n.id };
+  if (out.length === 0) err('dead-end', `${name} has no outgoing connection`, at);
+  if (out.length > 1) {
+    const labels = new Set<string>();
+    for (const e of out) {
+      const l = e.label?.trim();
+      if (!l) err('subflow-exit-unlabelled', `Each exit of sub-flow ${name} needs a label matching an outcome`, { nodeId: n.id, edgeId: e.id });
+      else if (labels.has(l.toLowerCase())) err('decision-duplicate-label', `Exit "${l}" appears twice on ${name}`, { nodeId: n.id, edgeId: e.id });
+      else labels.add(l.toLowerCase());
+    }
+  }
+  if (!sf?.wayId) {
+    err('subflow-no-way', `Sub-flow ${name} needs a Way to call`, at);
+    return;
+  }
+  const seen = new Set<string>();
+  for (const m of sf.inputs) {
+    if (seen.has(m.key)) err('subflow-input-duplicate', `Sub-flow ${name} supplies "${m.key}" twice`, at);
+    seen.add(m.key);
+  }
+  for (const o of sf.outputs) {
+    if (!o.to || !KEY_RE.test(o.to)) err('subflow-output-bad-key', `A return value of ${name} needs a variable name (letters, digits, _)`, at);
+  }
+  if (!opts.subflows) return;
+  const info = opts.subflows[sf.wayId];
+  if (!info) {
+    err('subflow-unpublished', `Sub-flow ${name} calls a Way that isn't published (or no longer exists)`, at);
+    return;
+  }
+  if (opts.wayId && (sf.wayId === opts.wayId || info.calls.includes(opts.wayId))) err('subflow-cycle', `Sub-flow ${name} would call this Way again (a cycle)`, at);
+
+  const childFields = new Map(info.inputs.map((f) => [f.key, f]));
+  const parentFields = new Map(graph.nodes.flatMap((x) => getInputFields(x.content)).map((f) => [f.key, f]));
+  for (const m of sf.inputs) {
+    const field = childFields.get(m.key);
+    if (!field) {
+      warn('subflow-input-unknown', `Sub-flow ${name}: "${info.title}" no longer has the input "${m.key}"`, at);
+      continue;
+    }
+    if (m.source === 'value') {
+      const problem = m.value === undefined || m.value === '' ? `"${field.label}" has no value` : fixedValueProblem(field, m.value);
+      if (problem) warn('subflow-input-value', `Sub-flow ${name}: ${problem}`, at);
+    } else {
+      const from = parentFields.get(String(m.value ?? ''));
+      if (!m.value) warn('subflow-input-value', `Sub-flow ${name}: choose a variable for "${field.label}"`, at);
+      else if (from && !compatible(from.type, field.type)) warn('subflow-input-type', `Sub-flow ${name}: "${from.key}" (${from.type}) may not suit "${field.key}" (${field.type})`, at);
+    }
+  }
+  const childVars = new Set(info.inputs.map((f) => f.key));
+  for (const o of sf.outputs) {
+    if (o.from !== 'outcome' && !childVars.has(o.from)) warn('subflow-output-unknown', `Sub-flow ${name}: "${info.title}" no longer has the variable "${o.from}"`, at);
+  }
+  if (out.length > 1) {
+    const outcomes = new Set(info.outcomes.map((o) => o.trim().toLowerCase()));
+    for (const e of out) {
+      const l = e.label?.trim();
+      if (l && !outcomes.has(l.toLowerCase())) warn('subflow-exit-unknown', `Exit "${l}" of ${name} doesn't match any outcome of "${info.title}"`, { nodeId: n.id, edgeId: e.id });
+    }
+  }
+}
+
+/** Whether a parent field's value can sensibly feed a sub-flow field (mismatches are warnings only). */
+function compatible(from: string, to: string) {
+  if (from === to) return true;
+  if (to === 'text' || to === 'textarea') return from !== 'multiselect' && from !== 'boolean';
+  if (to === 'select' || to === 'date' || to === 'email') return from === 'text' || from === 'select';
+  return false;
+}
+
+function fixedValueProblem(f: InputFieldAttrs, v: unknown): string | null {
+  switch (f.type) {
+    case 'number':
+      return Number.isFinite(Number(v)) ? null : `"${f.label}" needs a number`;
+    case 'boolean':
+      return typeof v === 'boolean' ? null : `"${f.label}" needs yes or no`;
+    case 'select':
+      return (f.options ?? []).includes(String(v)) ? null : `"${String(v)}" isn't an option of "${f.label}"`;
+    case 'multiselect':
+      return Array.isArray(v) && v.every((x) => (f.options ?? []).includes(String(x))) ? null : `"${f.label}" has an invalid choice`;
+    case 'date':
+      return /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? null : `"${f.label}" needs a date (YYYY-MM-DD)`;
+    default:
+      return null;
+  }
+}

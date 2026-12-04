@@ -14,7 +14,7 @@ export class RunError extends Error {
 }
 
 export interface RunTransition {
-  type: 'enter' | 'decision' | 'auto_decision' | 'back' | 'complete';
+  type: 'enter' | 'decision' | 'auto_decision' | 'back' | 'complete' | 'enter_subflow' | 'return_subflow';
   nodeId: string;
   edgeId?: string;
   data?: Record<string, unknown>;
