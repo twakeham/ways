@@ -18,10 +18,11 @@ const lockActive = (d: { lockedById: string | null; lockExpiresAt: Date | null }
 async function setTags(wayId: string, tags: string[]) {
   const names = [...new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean))].slice(0, 30);
   await prisma.wayTag.deleteMany({ where: { wayId } });
-  for (const name of names) {
-    const tag = await prisma.tag.upsert({ where: { name }, create: { name }, update: {} });
-    await prisma.wayTag.create({ data: { wayId, tagId: tag.id } });
-  }
+  if (!names.length) return;
+  // Insert-if-missing is atomic (unlike upsert), so concurrent requests adding the same new tag don't clash.
+  await prisma.tag.createMany({ data: names.map((name) => ({ name })), skipDuplicates: true });
+  const ids = await prisma.tag.findMany({ where: { name: { in: names } }, select: { id: true } });
+  await prisma.wayTag.createMany({ data: ids.map((t) => ({ wayId, tagId: t.id })), skipDuplicates: true });
 }
 
 /** Rebuilds the full-text search document from metadata and the latest published version. */
