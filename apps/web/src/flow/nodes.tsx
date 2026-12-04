@@ -206,6 +206,7 @@ export const GroupNode = memo(({ id, data, selected }: NodeProps<RFNode>) => {
     <div
       className={cn(
         'h-full w-full rounded-xl border-2 border-dashed border-slate-300 bg-slate-100/40 dark:border-slate-600 dark:bg-slate-800/30',
+        collapsed && 'flex items-center',
         selected && '!border-accent',
         diffCls(data),
       )}
@@ -215,7 +216,7 @@ export const GroupNode = memo(({ id, data, selected }: NodeProps<RFNode>) => {
       {/* Invisible anchors so connections to hidden children can attach to a collapsed group. */}
       <Handle type="target" position={Position.Top} className="!pointer-events-none !opacity-0" isConnectable={false} />
       <Handle type="source" position={Position.Bottom} className="!pointer-events-none !opacity-0" isConnectable={false} />
-      <div className={cn('flex items-center gap-1 px-2 py-1.5 text-xs font-semibold uppercase tracking-wide', data.node.style?.text ? '' : 'text-slate-500 dark:text-slate-400')}>
+      <div className={cn('flex min-w-0 items-center gap-1 px-2 py-1.5 text-xs font-semibold uppercase tracking-wide', collapsed && 'w-full', data.node.style?.text ? '' : 'text-slate-500 dark:text-slate-400')}>
         {data.onToggleCollapse && (
           <button
             className="nodrag rounded p-0.5 hover:bg-slate-200/60 dark:hover:bg-slate-700/60"
