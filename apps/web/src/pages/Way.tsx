@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ArchiveRestore, Download, Eye, FlaskConical, Lock, Pencil, Play, PlayCircle } from 'lucide-react';
+import { Archive, ArchiveRestore, Check, Download, Eye, FlaskConical, Link2, Lock, Pencil, Play, PlayCircle } from 'lucide-react';
 import { get, post, del, errorMessage } from '../lib/api';
 import { formatDate, formatDay, timeAgo } from '../lib/utils';
 import { Badge, Button, Card, ErrorBox, PageLoading, Select, Tabs, useToast } from '../components/ui';
@@ -26,6 +26,45 @@ export interface WayDetail {
   draft?: { state: string; updatedAt: string; lock: { userId: string; userName: string } | null };
   pendingReview: { id: string } | null;
   lastDecision: { status: string; comment: string | null; reviewerName: string; decidedAt: string; reviewId: string } | null;
+}
+
+/** Copies text, falling back to a hidden textarea where the Clipboard API is unavailable (e.g. plain http). */
+async function copyText(text: string) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand('copy');
+  ta.remove();
+  if (!ok) throw new Error('Copy failed');
+}
+
+function CopyLinkButton({ path }: { path: string }) {
+  const toast = useToast();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const copy = async () => {
+    const url = window.location.origin + path;
+    try {
+      await copyText(url);
+      setCopied(true);
+    } catch {
+      toast(`Couldn't copy — the link is ${url}`, 'error');
+    }
+  };
+  return (
+    <Button variant="ghost" onClick={copy} title={window.location.origin + path}>
+      {copied ? <Check className="h-4 w-4 text-green-600" /> : <Link2 className="h-4 w-4" />}
+      {copied ? 'Copied' : 'Copy link'}
+    </Button>
+  );
 }
 
 /** A Way's page, by `/w/:wayId` (which then shows the readable link) or a readable `/ways/...` link that resolved to it. */
@@ -137,6 +176,7 @@ export function WayPage({ wayId: resolvedId }: { wayId?: string } = {}) {
               <FlaskConical className="h-4 w-4" /> Preview draft
             </Button>
             <ExportMenu way={way} />
+            <CopyLinkButton path={`/ways/${way.path}`} />
             <Button variant="ghost" onClick={archive}>
               {way.status === 'archived' ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
               {way.status === 'archived' ? 'Unarchive' : 'Archive'}

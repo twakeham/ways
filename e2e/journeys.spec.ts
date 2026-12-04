@@ -186,6 +186,10 @@ test.describe.serial('Phase 1 journeys', () => {
   test('author sets a periodic review interval, approves it, then completes a periodic review sign-off', async ({ browser }) => {
     const author = await signIn(browser, 'author');
     await author.getByRole('link', { name: new RegExp(WAY) }).click();
+    await author.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await author.getByRole('button', { name: 'Copy link' }).click();
+    await expect(author.getByRole('button', { name: 'Copied' })).toBeVisible();
+    expect(await author.evaluate(() => navigator.clipboard.readText())).toMatch(/\/ways\/it\/set-up-a-new-starter$/);
     await author.getByLabel('Review interval').selectOption({ label: 'Every 1 year' });
     await author.getByRole('button', { name: 'Request change' }).click();
     await expect(author.getByText('A change to these settings is awaiting approval')).toBeVisible();
