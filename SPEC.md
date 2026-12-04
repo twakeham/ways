@@ -75,7 +75,7 @@ Each Way has a **layout mode** (`graph.layout.mode`), switchable in the editor t
   - all nodes share one width; every node connects from its top-centre (in) and bottom-centre (out);
   - node titles are never truncated: a node grows vertically to fit its wrapped title (decision diamonds grow taller; End outcomes sit under the title), and the layout reflows when a title change alters a node's height;
   - a step's successor sits directly beneath it, centred;
-  - a decision's options fan out evenly beneath it, left-to-right in the order they were created, with the decision centred above;
+  - a decision's options fan out evenly beneath it, left-to-right in the order they were created, with the decision centred above — this order is enforced, so collapsing/expanding a group never reorders the branches around it;
   - nodes follow flow order from Start (depth-first), so loop-back connections route around the side instead of reordering the chart;
   - groups wrap their contents; collapsed groups become a single node and connections attach to it. Connections that a collapsed group merges onto the same visible start and end are drawn as **one** connection: labelled with their shared label or "N paths" (hovering lists the individual labels); in the runner, if one of them was taken it is drawn as taken and labelled "<taken label> +N". Bundled connections can't be selected in the editor — expand the group to edit them.
   - Collapsing or expanding a group (editor, runner, review, Browse steps) keeps that group where it was on screen; if the expanded group would overflow the view, the view shifts so as much of it as fits is visible, header first. In the runner this counts as the follower moving the view (no re-centring until the next transition).

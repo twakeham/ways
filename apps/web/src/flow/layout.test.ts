@@ -126,6 +126,33 @@ describe('computeLayout', () => {
     expect(layoutKey(grown)).not.toBe(layoutKey(g));
   });
 
+  it('keeps decision options in authored order whether a group is collapsed or expanded', async () => {
+    // The first option leads into a large group; expanded, ELK used to move it to the end of the row.
+    const build = (collapsed: boolean) =>
+      graph(
+        [
+          node('s', 'start'),
+          node('d', 'decision', { decision: { mode: 'manual' } }),
+          node('grp', 'group', { group: { collapsed } }),
+          node('g1', 'step', { parentId: 'grp' }),
+          node('g2', 'decision', { parentId: 'grp', decision: { mode: 'manual' } }),
+          node('g3', 'step', { parentId: 'grp' }),
+          node('g4', 'step', { parentId: 'grp' }),
+          node('x', 'end'),
+          node('y', 'end'),
+          node('z', 'end'),
+          node('after', 'end'),
+        ],
+        [edge('s', 'd'), edge('d', 'g1', 'First'), edge('d', 'x', 'Second'), edge('d', 'y', 'Third'), edge('d', 'z', 'Fourth'), edge('g1', 'g2'), edge('g2', 'g3', 'A'), edge('g2', 'g4', 'B'), edge('g3', 'after'), edge('g4', 'after')],
+      );
+    for (const collapsed of [true, false]) {
+      const g = build(collapsed);
+      const l = await computeLayout(g);
+      const xs = [collapsed ? 'grp' : 'g1', 'x', 'y', 'z'].map((id) => abs(g, l, id).cx);
+      expect(xs).toEqual([...xs].sort((a, b) => a - b));
+    }
+  });
+
   describe('collapsed group bundling', () => {
     // A decision inside a collapsed group with three options: two lead to x, one to y.
     const bundledGraph = () =>
