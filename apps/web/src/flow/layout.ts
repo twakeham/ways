@@ -29,6 +29,9 @@ const ROOT_OPTIONS: Record<string, string> = {
   'elk.spacing.edgeLabel': '4',
 };
 
+/** Labels sit on their line (ELK reserves room for them there, so they never overlap other labels). */
+const LABEL_OPTIONS = { 'elk.edgeLabels.inline': 'true', 'elk.edgeLabels.placement': 'CENTER' };
+
 const GROUP_PADDING = '[top=44,left=24,bottom=24,right=24]';
 const EMPTY_GROUP = { w: 240, h: 120 };
 /** Radius of the connection sockets (handles) drawn on node borders; see `handleCls` in nodes.tsx. */
@@ -191,7 +194,7 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
       id: e.id,
       sources: [`${source}__out`],
       targets: [`${target}__in`],
-      ...(text ? { labels: [{ text, ...labelSize(text) }] } : {}),
+      ...(text ? { labels: [{ text, ...labelSize(text), layoutOptions: LABEL_OPTIONS }] } : {}),
     };
     // ELK reports coordinates relative to the edge's lowest common ancestor, so define it there.
     const targetAncestors = new Set(ancestors(target));
@@ -211,7 +214,7 @@ export async function computeLayout(graph: FlowGraph): Promise<LayoutResult> {
     const widest = [text, ...labels.map((l) => `${l ?? bundleLabel(labels.length)} +${labels.length - 1}`)]
       .map((t) => labelSize(t))
       .reduce((a, b) => (b.width > a.width ? b : a));
-    elkEdges.get(id)!.labels = [{ text, ...widest }];
+    elkEdges.get(id)!.labels = [{ text, ...widest, layoutOptions: LABEL_OPTIONS }];
   }
 
   const result = await (await getElk()).layout(root);

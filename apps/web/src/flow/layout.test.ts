@@ -153,6 +153,45 @@ describe('computeLayout', () => {
     }
   });
 
+  it('never overlaps connection labels', async () => {
+    // Two check decisions inside a group each send a "Yes" to one step and a "No" to one end.
+    const g = graph(
+      [
+        node('s', 'start'),
+        node('grp', 'group', { group: { collapsed: false } }),
+        node('route', 'decision', { parentId: 'grp' }),
+        node('ca', 'step', { parentId: 'grp' }),
+        node('a', 'decision', { parentId: 'grp' }),
+        node('cb', 'step', { parentId: 'grp' }),
+        node('b', 'decision', { parentId: 'grp' }),
+        node('grp2', 'group', { group: { collapsed: false } }),
+        node('yes', 'step', { parentId: 'grp2' }),
+        node('no', 'end'),
+        node('e', 'end'),
+      ],
+      [
+        edge('s', 'route'),
+        edge('route', 'yes', 'Residential'),
+        edge('route', 'ca', 'Non-residential'),
+        edge('route', 'cb', 'Apartment / business'),
+        edge('ca', 'a'),
+        edge('cb', 'b'),
+        edge('a', 'yes', 'Yes'),
+        edge('a', 'no', 'No or unclear'),
+        edge('b', 'yes', 'Yes'),
+        edge('b', 'no', 'No'),
+        edge('yes', 'e'),
+      ],
+    );
+    const l = await computeLayout(g);
+    const labels = [...l.edges.values()].flatMap((r) => (r.label ? [r.label] : []));
+    expect(labels.length).toBe(7);
+    for (let i = 0; i < labels.length; i++)
+      for (let j = i + 1; j < labels.length; j++) {
+        const [p, q] = [labels[i], labels[j]];
+        expect(p.x < q.x + q.w && q.x < p.x + p.w && p.y < q.y + q.h && q.y < p.y + p.h).toBe(false);
+      }
+  });
   describe('collapsed group bundling', () => {
     // A decision inside a collapsed group with three options: two lead to x, one to y.
     const bundledGraph = () =>
