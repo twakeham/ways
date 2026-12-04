@@ -12,6 +12,8 @@ export interface FolderRow {
   id: string;
   parentId: string | null;
   name: string;
+  /** Readable link path below /ways/. */
+  path: string;
   description: string;
   ownerId: string | null;
   ownerName: string | null;

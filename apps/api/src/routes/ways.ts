@@ -10,6 +10,7 @@ import { approverIds, audit, notify } from '../lib/events';
 import { folderMap, RESPONSIBLE_TYPES, responsibleName, responsibleUserIds, reviewLeadDays, reviewSchedule } from '../lib/review';
 import { hasChanges } from './reviews';
 import { atLeast, canViewWay, folderAccess, loadWay, requireFolder } from '../lib/permissions';
+import { assertNameFree, folderPaths, loadFolderPaths, rememberPath, resolvePath, wayPath } from '../lib/paths';
 import { storage } from '../lib/storage';
 import { parse } from '../lib/validate';
 
@@ -68,6 +69,7 @@ async function listWays(user: AuthUser, q: { folderId?: string; tag?: string; q?
     },
     orderBy: { title: 'asc' },
   });
+  const paths = folderPaths(folders.values());
   const out = ways
     .filter((w) => canViewWay(levels.get(w.folderId) ?? null, w))
     // Ways in archived folders are hidden (managers see them only when asking for archived items).
@@ -80,6 +82,7 @@ async function listWays(user: AuthUser, q: { folderId?: string; tag?: string; q?
         title: w.title,
         description: w.description,
         folderId: w.folderId,
+        path: wayPath(paths, w),
         status: w.status,
         latestVersion: w.latestVersion,
         tags: w.tags.map((t) => t.tag.name),
@@ -110,6 +113,17 @@ export async function wayRoutes(app: FastifyInstance) {
     return listWays(user, { q });
   });
 
+  /** Resolves a readable link path to a folder or Way the user can see; `path` is its current (canonical) path. */
+  app.get('/resolve', async (req) => {
+    const user = requireUser(req);
+    const { path } = req.query as { path?: string };
+    const found = path ? await resolvePath(path) : null;
+    if (!found) throw notFound('Nothing found at this link');
+    if (found.kind === 'way') await loadWay(user, found.id);
+    else await requireFolder(user, found.id, 'view', { allowArchived: true });
+    return found;
+  });
+
   app.get('/tags', async (req) => {
     requireUser(req);
     return (await prisma.tag.findMany({ orderBy: { name: 'asc' }, where: { ways: { some: {} } } })).map((t) => t.name);
@@ -122,6 +136,7 @@ export async function wayRoutes(app: FastifyInstance) {
       req.body,
     );
     await requireFolder(user, body.folderId, 'edit');
+    await assertNameFree(body.folderId, body.title);
     const way = await prisma.way.create({
       data: {
         folderId: body.folderId,
@@ -165,6 +180,7 @@ export async function wayRoutes(app: FastifyInstance) {
       title: way.title,
       description: way.description,
       folderId: way.folderId,
+      path: wayPath(folderPaths(folders.values()), way),
       status: way.status,
       latestVersion: way.latestVersion,
       ownerId: way.ownerId,
@@ -201,7 +217,7 @@ export async function wayRoutes(app: FastifyInstance) {
   app.patch('/ways/:id', async (req) => {
     const user = requireUser(req);
     const { id } = req.params as { id: string };
-    await loadWay(user, id, 'edit');
+    const { way } = await loadWay(user, id, 'edit');
     const body = parse(
       z.object({
         title: z.string().trim().min(1).max(200).optional(),
@@ -214,7 +230,14 @@ export async function wayRoutes(app: FastifyInstance) {
     );
     if (body.folderId) await requireFolder(user, body.folderId, 'edit');
     if (body.ownerId && !(await prisma.user.count({ where: { id: body.ownerId, disabledAt: null } }))) throw badRequest('Owner not found');
+    const next = { folderId: body.folderId ?? way.folderId, title: body.title ?? way.title };
+    const moved = next.folderId !== way.folderId || next.title !== way.title;
+    if (moved) await assertNameFree(next.folderId, next.title, { wayId: id });
     await prisma.way.update({ where: { id }, data: { title: body.title, description: body.description, folderId: body.folderId, ownerId: body.ownerId } });
+    if (moved) {
+      const paths = await loadFolderPaths();
+      await rememberPath('way', id, wayPath(paths, way), wayPath(paths, next));
+    }
     if (body.tags) await setTags(id, body.tags);
     await refreshSearchText(id);
     await audit(user.id, 'way.updated', 'way', id, body);
@@ -439,6 +462,8 @@ export async function wayRoutes(app: FastifyInstance) {
     const body = parse(
       z.object({
         folderId: z.string(),
+        /** Overrides the bundle's title, e.g. to import a copy next to the original. */
+        title: z.string().trim().min(1).max(200).optional(),
         bundle: z.object({
           format: z.literal('ways-bundle'),
           formatVersion: z.literal(1),
@@ -450,8 +475,10 @@ export async function wayRoutes(app: FastifyInstance) {
       req.body,
     );
     await requireFolder(user, body.folderId, 'edit');
+    const title = body.title ?? body.bundle.way.title;
+    await assertNameFree(body.folderId, title);
     const way = await prisma.way.create({
-      data: { folderId: body.folderId, title: body.bundle.way.title, description: body.bundle.way.description, ownerId: user.id },
+      data: { folderId: body.folderId, title, description: body.bundle.way.description, ownerId: user.id },
     });
     const idMap = new Map<string, string>();
     for (const a of body.bundle.assets) {

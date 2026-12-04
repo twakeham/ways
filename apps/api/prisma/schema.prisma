@@ -258,6 +258,15 @@ model Settings {
   reviewLeadDays   Int     @default(30)
 }
 
+/// A readable link path (e.g. "council/waste/book-a-collection") that used to point at a folder or Way
+/// before it was renamed or moved; requests for it redirect to the target's current path.
+model PathRedirect {
+  path      String   @id
+  kind      String // folder | way
+  targetId  String
+  createdAt DateTime @default(now())
+}
+
 model AuditLog {
   id         String   @id @default(cuid())
   actorId    String?

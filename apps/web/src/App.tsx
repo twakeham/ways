@@ -6,6 +6,7 @@ import { PageLoading } from './components/ui';
 import { Layout } from './components/Layout';
 import { LoginPage, ForgotPasswordPage, ResetPasswordPage, SetupPage } from './pages/Auth';
 import { LibraryPage } from './pages/Library';
+import { ReadablePage } from './pages/Readable';
 import { WayPage } from './pages/Way';
 import { EditorPage } from './editor/EditorPage';
 import { RunPage } from './runner/RunPage';
@@ -46,6 +47,7 @@ export function App() {
       <Route element={<Layout />}>
         <Route path="/" element={<LibraryPage />} />
         <Route path="/folders/:folderId" element={<LibraryPage />} />
+        <Route path="/ways/*" element={<ReadablePage />} />
         <Route path="/w/:wayId" element={<WayPage />} />
         <Route path="/w/:wayId/run" element={<RunLinkPage />} />
         <Route path="/w/:wayId/v/:version" element={<VersionPage />} />

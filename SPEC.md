@@ -139,7 +139,11 @@ Assets are stored via the storage driver (local disk by default, optional S3) an
 - Approvers can open unpublished Ways in folders they can view (needed to review them).
 - Followers see only **published** Ways in folders they can view.
 - **Full-text search** (PostgreSQL `tsvector`) over title, description, tags, and published step content; results filtered by permission.
-- **Deep links**: `/w/{wayId}` (start or resume), `/w/{wayId}/run` (always starts a new run; query parameters prefill input fields by variable name, e.g. `?os=Mac&apps=Teams&apps=Slack` — values are coerced to the field type and invalid or unknown ones ignored; signed-out users sign in first and continue to the run), `/w/{wayId}/v/{version}`, `/w/{wayId}/step/{nodeId}` (preview a specific step).
+- **Readable links**: `/ways/{folder path}/{way}`, built from names: lowercased, accents removed, runs of anything other than letters and numbers become a single `-` (e.g. Council › Waste › "Book a Hard-Waste Collection!" → `/ways/council/waste/book-a-hard-waste-collection`). A folder's link (`/ways/council/waste`) opens it in the Library. Matching is case-insensitive.
+  - **No clashes**: a folder or Way can't be created, renamed, moved or imported if its slug matches another folder or Way in the same parent (imports can be given a new title), and every name needs at least one letter or number.
+  - **Renames and moves** keep old links working: the previous path is remembered and redirects (including everything under a renamed folder and trailing actions like `/run`); a live folder or Way with that path takes precedence.
+  - The app links with readable paths; `/w/{wayId}` and `/folders/{id}` links switch to the readable link. Links to things the user can't see show "Link not found".
+- **Deep links**: `/ways/{…}/{way}` or `/w/{wayId}` (start or resume), `/ways/{…}/{way}/run` or `/w/{wayId}/run` (always starts a new run; query parameters prefill input fields by variable name, e.g. `?os=Mac&apps=Teams&apps=Slack` — values are coerced to the field type and invalid or unknown ones ignored; signed-out users sign in first and continue to the run), `/w/{wayId}/v/{version}`, `/w/{wayId}/step/{nodeId}` (preview a specific step).
 
 ### 7.1 Way details (Authoring panel)
 

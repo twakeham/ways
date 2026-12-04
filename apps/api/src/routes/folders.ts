@@ -7,6 +7,7 @@ import { badRequest, notFound } from '../lib/errors';
 import { audit } from '../lib/events';
 import { atLeast, folderAccess, folderLevels, requireFolder } from '../lib/permissions';
 import { parse } from '../lib/validate';
+import { assertNameFree, folderPaths, loadFolderPaths, rememberPath } from '../lib/paths';
 import { deleteAsset, receiveFile } from './assets';
 
 const reviewMonths = z.number().int().min(0).max(120).nullable();
@@ -44,6 +45,7 @@ export async function folderRoutes(app: FastifyInstance) {
     const visibleIds = new Set(visible.map((f) => f.id));
     // Re-parent folders whose parent is hidden so the tree stays navigable.
     const byId = new Map(folders.map((f) => [f.id, f]));
+    const paths = folderPaths(folders);
     return visible.map((f) => {
       let parentId = f.parentId;
       while (parentId && !visibleIds.has(parentId)) parentId = byId.get(parentId)?.parentId ?? null;
@@ -51,6 +53,7 @@ export async function folderRoutes(app: FastifyInstance) {
         id: f.id,
         parentId,
         name: f.name,
+        path: paths.get(f.id),
         description: f.description,
         ownerId: f.ownerId,
         ownerName: f.owner?.name ?? null,
@@ -80,6 +83,7 @@ export async function folderRoutes(app: FastifyInstance) {
     );
     await requireParent(user, body.parentId);
     await assertUser(body.ownerId);
+    await assertNameFree(body.parentId ?? null, body.name);
     const last = await prisma.folder.findFirst({ where: { parentId: body.parentId ?? null }, orderBy: { sortOrder: 'desc' }, select: { sortOrder: true } });
     const f = await prisma.folder.create({
       data: {
@@ -119,12 +123,18 @@ export async function folderRoutes(app: FastifyInstance) {
       }
     }
     await assertUser(body.ownerId);
+    const current = (await prisma.folder.findUnique({ where: { id }, select: { name: true, parentId: true } }))!;
+    const next = { name: body.name ?? current.name, parentId: body.parentId !== undefined ? body.parentId : current.parentId };
+    const moved = next.name !== current.name || next.parentId !== current.parentId;
+    if (moved) await assertNameFree(next.parentId, next.name, { folderId: id });
+    const oldPath = moved ? (await loadFolderPaths()).get(id)! : '';
     const data: Record<string, unknown> = { ...body };
     if (body.parentId !== undefined) {
       const last = await prisma.folder.findFirst({ where: { parentId: body.parentId, id: { not: id } }, orderBy: { sortOrder: 'desc' }, select: { sortOrder: true } });
       data.sortOrder = (last?.sortOrder ?? -1) + 1;
     }
     const f = await prisma.folder.update({ where: { id }, data });
+    if (moved) await rememberPath('folder', id, oldPath, (await loadFolderPaths()).get(id)!);
     await audit(user.id, 'folder.updated', 'folder', id, body);
     return f;
   });

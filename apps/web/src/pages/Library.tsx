@@ -16,6 +16,8 @@ export interface WayRow {
   title: string;
   description: string;
   folderId: string;
+  /** Readable link path below /ways/. */
+  path: string;
   status: string;
   latestVersion: number | null;
   tags: string[];
@@ -68,7 +70,7 @@ function FolderTree({ folders, selected, onManage }: { folders: FolderRow[]; sel
             <button className="p-1 text-slate-400" onClick={() => setOpen((o) => ({ ...o, [f.id]: !o[f.id] }))} aria-label={isOpen ? 'Collapse' : 'Expand'} style={{ visibility: kids ? 'visible' : 'hidden' }}>
               {isOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             </button>
-            <Link to={`/folders/${f.id}`} className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5">
+            <Link to={`/ways/${f.path}`} className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5">
               <FolderIcon folder={f} size={16} />
               <span className="truncate">{f.name}</span>
             </Link>
@@ -85,8 +87,10 @@ function FolderTree({ folders, selected, onManage }: { folders: FolderRow[]; sel
   return <div>{render(null, 0)}</div>;
 }
 
-export function LibraryPage() {
-  const { folderId } = useParams();
+/** The library, optionally showing one folder (by `/folders/:folderId`, or a readable `/ways/...` link that resolved to it). */
+export function LibraryPage({ folderId: resolvedId }: { folderId?: string } = {}) {
+  const { folderId: routeId } = useParams();
+  const folderId = resolvedId ?? routeId;
   const nav = useNavigate();
   const { isAuthor, isAdmin } = useSession();
   const folders = useFolders();
@@ -109,6 +113,10 @@ export function LibraryPage() {
   const folder = folders.data?.find((f) => f.id === folderId);
   const canCreateWay = isAuthor && (folder ? folder.level !== 'view' : folders.data?.some((f) => f.level !== 'view'));
   const canCreateFolder = isAdmin || folder?.level === 'manage';
+  // Old /folders/:id links show the readable link instead.
+  useEffect(() => {
+    if (routeId && folder?.path) nav(`/ways/${folder.path}`, { replace: true });
+  }, [routeId, folder?.path, nav]);
 
   return (
     <div className="flex h-full min-h-0">
@@ -150,7 +158,7 @@ export function LibraryPage() {
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <Input className="pl-9" placeholder="Search titles and step content…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
             </div>
-            <Select className="sm:w-56 md:hidden" value={folderId ?? ''} onChange={(e) => nav(e.target.value ? `/folders/${e.target.value}` : '/')} aria-label="Folder">
+            <Select className="sm:w-56 md:hidden" value={folderId ?? ''} onChange={(e) => nav(e.target.value ? `/ways/${folders.data?.find((f) => f.id === e.target.value)?.path}` : '/')} aria-label="Folder">
               <option value="">All folders</option>
               {folders.data?.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -217,7 +225,7 @@ function Snippet({ text }: { text: string }) {
 
 function WayCard({ way, folderName }: { way: WayRow; folderName?: string }) {
   return (
-    <Link to={`/w/${way.id}`}>
+    <Link to={`/ways/${way.path}`}>
       <Card className="h-full p-4 transition-shadow hover:border-accent/50 hover:shadow-md">
         <div className="flex items-start gap-2">
           <h3 className="flex-1 font-semibold leading-snug">{way.title}</h3>
@@ -320,15 +328,30 @@ function ImportDialog({ open, onClose, folders, defaultFolder }: { open: boolean
   const editable = folders.filter((f) => f.level !== 'view');
   const [folderId, setFolderId] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [title, setTitle] = useState('');
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (open) {
       setFolderId(editable.some((x) => x.id === defaultFolder) ? defaultFolder! : editable[0]?.id ?? '');
       setFile(null);
+      setTitle('');
       setError(null);
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+  const choose = async (f: File | null) => {
+    setFile(f);
+    if (!f) return setTitle('');
+    let t = f.name.replace(/\.(ways\.json|json|mmd|mermaid|md|txt)$/i, '');
+    if (/\.json$/i.test(f.name)) {
+      try {
+        t = JSON.parse(await f.text())?.way?.title || t;
+      } catch {
+        // Invalid JSON is reported on import.
+      }
+    }
+    setTitle(t);
+  };
   const submit = async () => {
     if (!file) return;
     setBusy(true);
@@ -336,11 +359,10 @@ function ImportDialog({ open, onClose, folders, defaultFolder }: { open: boolean
       const text = await file.text();
       let r: { id: string };
       if (file.name.endsWith('.json')) {
-        r = await post('/ways/import/bundle', { folderId, bundle: JSON.parse(text) });
+        r = await post('/ways/import/bundle', { folderId, title: title.trim() || undefined, bundle: JSON.parse(text) });
       } else {
         // Mermaid: create a Way, then open the editor with the imported graph.
-        const title = file.name.replace(/\.(mmd|mermaid|md|txt)$/i, '');
-        r = await post('/ways', { folderId, title });
+        r = await post('/ways', { folderId, title: title.trim() });
         sessionStorage.setItem(`ways-import-${r.id}`, text);
       }
       qc.invalidateQueries({ queryKey: ['ways'] });
@@ -357,7 +379,7 @@ function ImportDialog({ open, onClose, folders, defaultFolder }: { open: boolean
       onClose={onClose}
       title="Import a Way"
       footer={
-        <Button onClick={submit} loading={busy} disabled={!file || !folderId}>
+        <Button onClick={submit} loading={busy} disabled={!file || !folderId || !title.trim()}>
           Import
         </Button>
       }
@@ -366,7 +388,10 @@ function ImportDialog({ open, onClose, folders, defaultFolder }: { open: boolean
         Import a <strong>Ways bundle</strong> (<code>.ways.json</code>, includes content and images) or a <strong>Mermaid</strong> flowchart (<code>.mmd</code>).
       </p>
       <Field label="File">
-        <Input type="file" accept=".json,.mmd,.mermaid,.txt,.md" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        <Input type="file" accept=".json,.mmd,.mermaid,.txt,.md" onChange={(e) => choose(e.target.files?.[0] ?? null)} />
+      </Field>
+      <Field label="Title" hint="Must be different from other Ways in the folder">
+        <Input value={title} onChange={(e) => setTitle(e.target.value)} disabled={!file} />
       </Field>
       <Field label="Folder">
         <Select value={folderId} onChange={(e) => setFolderId(e.target.value)}>

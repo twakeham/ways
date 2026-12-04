@@ -3,9 +3,10 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { post } from '../lib/api';
 import { ErrorBox, PageLoading } from '../components/ui';
 
-/** Deep link `/w/:wayId/run?field=value` — always starts a new run, prefilling inputs from the query string. */
-export function RunLinkPage() {
-  const { wayId } = useParams();
+/** Deep link `/w/:wayId/run?field=value` (or `/ways/.../run`) — always starts a new run, prefilling inputs from the query string. */
+export function RunLinkPage({ wayId: resolvedId }: { wayId?: string } = {}) {
+  const { wayId: routeId } = useParams();
+  const wayId = resolvedId ?? routeId;
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [error, setError] = useState<unknown>(null);

@@ -58,7 +58,9 @@ describe('assets & bundles', () => {
 
     const bundle = await author.get(`/ways/${wayId}/export/bundle?source=draft`);
     expect(bundle.data.assets).toHaveLength(1);
-    const imp = await author.post('/ways/import/bundle', { folderId, bundle: bundle.data });
+    // Same name in the same folder clashes; a new title makes a copy.
+    expect((await author.post('/ways/import/bundle', { folderId, bundle: bundle.data })).status).toBe(409);
+    const imp = await author.post('/ways/import/bundle', { folderId, title: `${bundle.data.way.title} copy`, bundle: bundle.data });
     expect(imp.status).toBe(200);
 
     const copy = (await author.get(`/ways/${imp.data.id}/draft`)).data.graph;

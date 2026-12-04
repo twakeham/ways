@@ -12,6 +12,7 @@ export interface WayDetail {
   title: string;
   description: string;
   folderId: string;
+  path: string;
   status: string;
   latestVersion: number | null;
   ownerId: string;
@@ -27,8 +28,10 @@ export interface WayDetail {
   lastDecision: { status: string; comment: string | null; reviewerName: string; decidedAt: string; reviewId: string } | null;
 }
 
-export function WayPage() {
-  const { wayId } = useParams();
+/** A Way's page, by `/w/:wayId` (which then shows the readable link) or a readable `/ways/...` link that resolved to it. */
+export function WayPage({ wayId: resolvedId }: { wayId?: string } = {}) {
+  const { wayId: routeId } = useParams();
+  const wayId = resolvedId ?? routeId;
   const nav = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
@@ -36,6 +39,11 @@ export function WayPage() {
   const myRuns = useQuery({ queryKey: ['runs', 'way', wayId], queryFn: () => get<any[]>(`/runs?wayId=${wayId}`) });
   const [tab, setTab] = useState<'versions' | 'runs' | 'reviews'>('versions');
   const [starting, setStarting] = useState(false);
+  const path = q.data?.path;
+  // Old /w/:wayId links show the readable link instead.
+  useEffect(() => {
+    if (routeId && path) nav(`/ways/${path}`, { replace: true });
+  }, [routeId, path, nav]);
 
   if (q.isLoading) return <PageLoading />;
   if (q.error) return <div className="p-6"><ErrorBox error={q.error} /></div>;

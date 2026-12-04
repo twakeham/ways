@@ -254,15 +254,16 @@ test.describe.serial('Phase 1 journeys', () => {
     await expect(page.getByText(WAY)).toBeVisible();
   });
 
-  test('a deep link signs the follower in and starts a new run of the Way', async ({ browser }) => {
+  test('a readable deep link signs the follower in and starts a new run of the Way', async ({ browser }) => {
     const finder = await signIn(browser, 'follower');
-    await finder.getByLabel('Search').fill('charge your laptop');
+    await finder.getByRole('link', { name: 'IT', exact: true }).click();
+    await expect(finder).toHaveURL(/\/ways\/it$/);
     await finder.getByRole('link', { name: new RegExp(WAY) }).click();
-    await expect(finder).toHaveURL(/\/w\/[^/]+$/);
-    const runLink = `${new URL(finder.url()).pathname}/run?device=Laptop`;
+    await expect(finder).toHaveURL(/\/ways\/it\/set-up-a-new-starter$/);
+    await expect(finder.getByRole('heading', { name: WAY })).toBeVisible();
 
     const page = await (await browser.newContext()).newPage();
-    await page.goto(runLink);
+    await page.goto('/ways/IT/Set-Up-A-New-Starter/run?device=Laptop');
     await page.getByLabel('Email').fill(USERS.follower.email);
     await page.getByLabel('Password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Sign in' }).click();
