@@ -60,6 +60,19 @@ describe('runs', () => {
     expect((await follower.post(`/runs/${id}/advance`)).data.state.path.at(-1)).toBe('mac');
   });
 
+  it('prefills inputs from variables given when starting (deep links), coercing and filtering them', async () => {
+    const r = await follower.post(`/ways/${wayId}/runs`, { variables: { os: 'mac', unknown: 'x' } });
+    expect(r.status).toBe(200);
+    const run = (await follower.get(`/runs/${r.data.id}`)).data;
+    expect(run.state.variables).toEqual({ os: 'Mac' });
+    // The prefilled answer satisfies the required input and drives the automatic decision.
+    await follower.post(`/runs/${r.data.id}/advance`);
+    expect((await follower.post(`/runs/${r.data.id}/advance`)).data.state.path.at(-1)).toBe('mac');
+    // Values that don't match the field are dropped.
+    const bad = await follower.post(`/ways/${wayId}/runs`, { variables: { os: 'Linux' } });
+    expect((await follower.get(`/runs/${bad.data.id}`)).data.state.variables).toEqual({});
+  });
+
   it('ignores unknown variables and checklist items', async () => {
     const id = await start();
     const r = await follower.patch(`/runs/${id}/state`, { variables: { os: 'Mac', injected: 'x' }, checklist: { c1: true, bogus: true } });

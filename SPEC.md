@@ -139,7 +139,7 @@ Assets are stored via the storage driver (local disk by default, optional S3) an
 - Approvers can open unpublished Ways in folders they can view (needed to review them).
 - Followers see only **published** Ways in folders they can view.
 - **Full-text search** (PostgreSQL `tsvector`) over title, description, tags, and published step content; results filtered by permission.
-- **Deep links**: `/w/{wayId}` (start or resume), `/w/{wayId}/v/{version}`, `/w/{wayId}/step/{nodeId}` (preview a specific step).
+- **Deep links**: `/w/{wayId}` (start or resume), `/w/{wayId}/run` (always starts a new run; query parameters prefill input fields by variable name, e.g. `?os=Mac&apps=Teams&apps=Slack` — values are coerced to the field type and invalid or unknown ones ignored; signed-out users sign in first and continue to the run), `/w/{wayId}/v/{version}`, `/w/{wayId}/step/{nodeId}` (preview a specific step).
 
 ### 7.1 Way details (Authoring panel)
 

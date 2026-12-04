@@ -81,7 +81,8 @@ describe('periodic review', () => {
     const way = await publishedWay(350); // due in ~15 days: within the 30-day lead
     const group = (await admin.post('/groups', { name: unique('Reviewers'), memberIds: [reviewer.id] })).data.id;
     await prisma.way.update({ where: { id: way }, data: { reviewResponsibleType: 'group', reviewResponsibleId: group } });
-    const reminders = () => prisma.notification.findMany({ where: { userId: reviewer.id, type: 'review_due' } }).then((n) => n.filter((x) => (x.payload as any).wayId === way));
+    const reminders = () =>
+      prisma.notification.findMany({ where: { userId: reviewer.id, type: 'review_due' }, orderBy: { createdAt: 'asc' } }).then((n) => n.filter((x) => (x.payload as any).wayId === way));
 
     await sendReviewReminders();
     expect(await reminders()).toHaveLength(1);
@@ -94,7 +95,7 @@ describe('periodic review', () => {
     await sendReviewReminders();
     const all = await reminders();
     expect(all).toHaveLength(3);
-    expect((all.at(-1)!.payload as any).overdue).toBe(true);
+    expect(all.map((n) => (n.payload as any).overdue)).toEqual([false, true, true]);
 
     // No reminders while a review is in progress.
     await author.post(`/ways/${way}/reviews`, { periodic: true });

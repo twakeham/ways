@@ -9,6 +9,7 @@ import { LibraryPage } from './pages/Library';
 import { WayPage } from './pages/Way';
 import { EditorPage } from './editor/EditorPage';
 import { RunPage } from './runner/RunPage';
+import { RunLinkPage } from './runner/RunLinkPage';
 import { PreviewPage, VersionPage } from './runner/PreviewPage';
 import { MyRunsPage } from './pages/MyRuns';
 import { ReviewsPage, ReviewDetailPage } from './pages/Reviews';
@@ -46,6 +47,7 @@ export function App() {
         <Route path="/" element={<LibraryPage />} />
         <Route path="/folders/:folderId" element={<LibraryPage />} />
         <Route path="/w/:wayId" element={<WayPage />} />
+        <Route path="/w/:wayId/run" element={<RunLinkPage />} />
         <Route path="/w/:wayId/v/:version" element={<VersionPage />} />
         <Route path="/w/:wayId/step/:nodeId" element={<VersionPage />} />
         <Route path="/w/:wayId/preview" element={<PreviewPage />} />

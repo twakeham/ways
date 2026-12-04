@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import type { FlowGraph, RunState } from '@ways/schema';
-import { advance, getChecklistItems, getInputFields, goBack, initialState, pathVariables, previousStep, RunError } from '@ways/engine';
+import { advance, coercePrefill, getChecklistItems, getInputFields, goBack, initialState, pathVariables, previousStep, RunError } from '@ways/engine';
 import { prisma } from '../db';
 import { type AuthUser, requireUser } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
@@ -42,7 +42,14 @@ export async function runRoutes(app: FastifyInstance) {
     const { way, folderArchived } = await loadWay(user, id);
     if (folderArchived) throw badRequest('This Way is in an archived folder');
     if (way.status !== 'active' || !way.latestVersion) throw badRequest('This Way has not been published');
-    const body = parse(z.object({ prefillFromRunId: z.string().optional() }), req.body ?? {});
+    const body = parse(
+      z.object({
+        prefillFromRunId: z.string().optional(),
+        // Untrusted values (e.g. from a deep link's query string); coerced to the Way's input fields.
+        variables: z.record(z.union([z.string().max(4000), z.array(z.string().max(4000)).max(50)])).optional(),
+      }),
+      req.body ?? {},
+    );
     const version = await prisma.version.findUniqueOrThrow({ where: { wayId_number: { wayId: id, number: way.latestVersion } } });
     const graph = version.graph as unknown as FlowGraph;
     let prefill: Record<string, unknown> = {};
@@ -51,6 +58,7 @@ export async function runRoutes(app: FastifyInstance) {
       if (!prev || prev.userId !== user.id) throw notFound('Previous run not found');
       prefill = pathVariables(prev.version.graph as unknown as FlowGraph, prev.state as unknown as RunState);
     }
+    if (body.variables) prefill = { ...prefill, ...coercePrefill(graph, body.variables) };
     let state: RunState;
     try {
       state = initialState(graph, prefill);

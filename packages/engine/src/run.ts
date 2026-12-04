@@ -208,3 +208,55 @@ export function pathValues(graph: FlowGraph, state: RunState): { nodeId: string;
 export function pathVariables(graph: FlowGraph, state: RunState): Record<string, unknown> {
   return Object.fromEntries(pathValues(graph, state).map((v) => [v.field.key, v.value]));
 }
+
+const TRUE_WORDS = new Set(['true', '1', 'yes', 'y', 'on']);
+const FALSE_WORDS = new Set(['false', '0', 'no', 'n', 'off']);
+
+/**
+ * Turns untrusted text values (e.g. a deep link's query parameters) into typed answers for the Way's
+ * input fields. Only keys of input fields are used; values that don't fit the field (unknown option,
+ * non-numeric or out-of-range number, malformed date…) are dropped.
+ */
+export function coercePrefill(graph: FlowGraph, raw: Record<string, string | string[] | undefined>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+  for (const n of graph.nodes) {
+    for (const f of getInputFields(n.content)) {
+      const value = raw[f.key];
+      if (value === undefined) continue;
+      const options = (f.options ?? []).filter(Boolean);
+      const option = (s: string) => options.find((o) => o.toLowerCase() === s.trim().toLowerCase());
+      const text = first(value)?.trim() ?? '';
+      switch (f.type) {
+        case 'number': {
+          const num = Number(text);
+          if (text === '' || !Number.isFinite(num) || (f.min != null && num < f.min) || (f.max != null && num > f.max)) break;
+          out[f.key] = num;
+          break;
+        }
+        case 'boolean':
+          if (TRUE_WORDS.has(text.toLowerCase())) out[f.key] = true;
+          else if (FALSE_WORDS.has(text.toLowerCase())) out[f.key] = false;
+          break;
+        case 'select': {
+          const o = option(text);
+          if (o !== undefined) out[f.key] = o;
+          break;
+        }
+        case 'multiselect': {
+          // Accept repeated parameters and/or comma-separated values.
+          const parts = (Array.isArray(value) ? value : [value]).flatMap((v) => v.split(','));
+          const picked = [...new Set(parts.map(option).filter((o): o is string => o !== undefined))];
+          if (picked.length) out[f.key] = picked;
+          break;
+        }
+        case 'date':
+          if (/^\d{4}-\d{2}-\d{2}$/.test(text) && !Number.isNaN(Date.parse(text))) out[f.key] = text;
+          break;
+        default:
+          if (text) out[f.key] = text.slice(0, 4000);
+      }
+    }
+  }
+  return out;
+}

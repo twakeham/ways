@@ -3,6 +3,7 @@ import type { FlowGraph, RunState } from '@ways/schema';
 import {
   advance,
   checkExpression,
+  coercePrefill,
   diffGraphs,
   diffText,
   evaluateExpression,
@@ -235,5 +236,47 @@ describe('diff', () => {
       { kind: 'removed', text: 'router' },
       { kind: 'added', text: 'modem' },
     ]);
+  });
+});
+
+describe('coercePrefill', () => {
+  const graph: FlowGraph = {
+    schemaVersion: 1,
+    nodes: [
+      { id: 's', type: 'start', title: 'Start', position: { x: 0, y: 0 } },
+      {
+        id: 'i',
+        type: 'input',
+        title: 'Details',
+        position: { x: 0, y: 0 },
+        content: doc(
+          input('name'),
+          input('count', { type: 'number', min: 0, max: 2 }),
+          input('urgent', { type: 'boolean' }),
+          input('os', { type: 'select', options: ['Windows', 'Mac'] }),
+          input('apps', { type: 'multiselect', options: ['Word', 'Excel', 'Teams'] }),
+          input('when', { type: 'date' }),
+        ) as any,
+      },
+      { id: 'e', type: 'end', title: 'End', position: { x: 0, y: 0 } },
+    ],
+    edges: [],
+  };
+
+  it('types values for their input fields and ignores unknown keys', () => {
+    expect(coercePrefill(graph, { name: ' Jo ', count: '2', urgent: 'yes', os: 'mac', apps: ['word', 'Teams,excel'], when: '2026-12-14', other: 'x' })).toEqual({
+      name: 'Jo',
+      count: 2,
+      urgent: true,
+      os: 'Mac',
+      apps: ['Word', 'Teams', 'Excel'],
+      when: '2026-12-14',
+    });
+  });
+
+  it('drops values that do not fit the field', () => {
+    expect(coercePrefill(graph, { name: '', count: '3', urgent: 'maybe', os: 'Linux', apps: 'Notepad', when: '14/12/2026' })).toEqual({});
+    expect(coercePrefill(graph, { count: 'abc' })).toEqual({});
+    expect(coercePrefill(graph, { urgent: '0' })).toEqual({ urgent: false });
   });
 });
