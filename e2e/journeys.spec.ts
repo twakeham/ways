@@ -31,6 +31,21 @@ async function signIn(browser: Browser, who: keyof typeof USERS): Promise<Page> 
   return page;
 }
 
+/** The runner chart shows the step with this title centred at the focus zoom (1.25x). */
+async function expectCentred(page: Page, title: string) {
+  const node = page.locator('.react-flow__node').filter({ hasText: title });
+  await expect
+    .poll(async () => {
+      const [pane, box] = await Promise.all([page.locator('.react-flow').boundingBox(), node.boundingBox()]);
+      const scale = await page.locator('.react-flow__viewport').evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a);
+      if (!pane || !box) return null;
+      const dx = box.x + box.width / 2 - (pane.x + pane.width / 2);
+      const dy = box.y + box.height / 2 - (pane.y + pane.height / 2);
+      return { centred: Math.abs(dx) <= 2 && Math.abs(dy) <= 2, scale: Math.round(scale * 100) / 100 };
+    })
+    .toEqual({ centred: true, scale: 1.25 });
+}
+
 test.describe.serial('Phase 1 journeys', () => {
   test('first-run setup creates the administrator', async ({ page }) => {
     await page.goto('/');
@@ -140,6 +155,8 @@ test.describe.serial('Phase 1 journeys', () => {
     await expect(content.getByRole('heading', { name: 'Laptop or desktop?' })).toBeVisible();
     await content.getByRole('button', { name: 'Laptop' }).click();
     await expect(content.getByRole('heading', { name: 'Set up the laptop' })).toBeVisible();
+    // The chart zooms to and centres the new current step.
+    await expectCentred(page, 'Set up the laptop');
     await expect(content.getByText(`Hi ${USERS.follower.name}, charge your laptop first.`)).toBeVisible();
 
     // The required checklist blocks progress.

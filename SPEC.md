@@ -193,7 +193,7 @@ Draft ──submit──▶ In Review ──approve──▶ Published vN (immut
 ### 10.1 Layout
 
 - **Left panel: flowchart** (React Flow, read-only), resizable and collapsible.
-  - Whole flow shown, auto-centred/zoomed on the current step on transitions.
+  - Whole flow shown; on opening/resuming a run and on every transition (Next, decision option, Back, automatic jump, or clicking a node to preview it) the chart smoothly pans and zooms so that node is centred at a fixed 1.25× zoom (a node inside a collapsed group centres on the group). If the follower pans/zooms the chart themselves, their view is kept until the next transition; otherwise the node stays centred when the chart pane is resized. The same applies to "Browse steps".
   - **Current** node highlighted; **visited** nodes shaded; **taken path** drawn bold; untaken branches dimmed.
   - Clicking a **visited** node navigates back to it (recorded in the run history; subsequent path is re-evaluated as the follower proceeds).
   - Clicking an **unvisited** node opens a **read-only preview** of its content (clearly marked "Preview — not part of your run"), with a "Return to current step" action. Inputs/checklists are disabled in preview.
