@@ -140,9 +140,18 @@ export function Layout() {
     queryKey: ['reviews', 'pending-count'],
     queryFn: () => get<any[]>('/reviews?status=pending'),
     enabled: isApprover || isAuthor,
-    refetchInterval: 60_000,
+    refetchInterval: 30_000,
   });
-  const pending = (reviews.data ?? []).filter((r) => r.submittedById !== user?.id).length;
+  // Approvers: reviews awaiting their decision (they can't approve their own). Authors: their own
+  // submissions still waiting for a reviewer.
+  const pending = (reviews.data ?? []).filter((r) => r.status === 'pending' && r.submittedById !== user?.id).length;
+  const mineWaiting = (reviews.data ?? []).filter((r) => r.status === 'pending' && r.submittedById === user?.id).length;
+  const reviewBadge =
+    isApprover && pending > 0
+      ? { count: pending, cls: 'bg-accent text-accent-fg', title: `${pending} awaiting your review` }
+      : mineWaiting > 0
+        ? { count: mineWaiting, cls: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200', title: `${mineWaiting} of your submissions awaiting review` }
+        : null;
   const link = ({ isActive }: { isActive: boolean }) =>
     cn('flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium', isActive ? 'bg-accent/10 text-accent' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800');
 
@@ -158,9 +167,13 @@ export function Layout() {
             <ClipboardList className="h-4 w-4" /> <span className="hidden sm:inline">My runs</span>
           </NavLink>
           {(isApprover || isAuthor) && (
-            <NavLink to="/reviews" className={link}>
+            <NavLink to="/reviews" className={link} title={reviewBadge?.title}>
               <CheckSquare className="h-4 w-4" /> <span className="hidden sm:inline">Reviews</span>
-              {isApprover && pending > 0 && <span className="rounded-full bg-accent px-1.5 text-[10px] font-bold text-accent-fg">{pending}</span>}
+              {reviewBadge && (
+                <span className={cn('rounded-full px-1.5 text-[10px] font-bold', reviewBadge.cls)} aria-label={reviewBadge.title}>
+                  {reviewBadge.count}
+                </span>
+              )}
             </NavLink>
           )}
           {isAdmin && (
