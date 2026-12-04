@@ -253,13 +253,16 @@ function NewWayDialog({ open, onClose, folders, defaultFolder }: { open: boolean
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    if (open) setF({ title: '', description: '', tags: '', folderId: editable.some((x) => x.id === defaultFolder) ? defaultFolder! : editable[0]?.id ?? '' });
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (open) setF({ title: '', description: '', tags: '', folderId: '' });
+  }, [open]);
+  // Until a folder is picked, default to the current folder (or the first editable one). Derived at render
+  // time so it stays right even if the folder list loads or changes after the dialog opens.
+  const folderId = editable.some((x) => x.id === f.folderId) ? f.folderId : editable.some((x) => x.id === defaultFolder) ? defaultFolder! : (editable[0]?.id ?? '');
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const r = await post<{ id: string }>('/ways', { ...f, tags: f.tags.split(',').map((t) => t.trim()).filter(Boolean) });
+      const r = await post<{ id: string }>('/ways', { ...f, folderId, tags: f.tags.split(',').map((t) => t.trim()).filter(Boolean) });
       qc.invalidateQueries({ queryKey: ['ways'] });
       nav(`/w/${r.id}/edit`);
     } catch (e) {
@@ -278,7 +281,7 @@ function NewWayDialog({ open, onClose, folders, defaultFolder }: { open: boolean
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={submit} loading={busy} disabled={!f.title.trim() || !f.folderId}>
+          <Button onClick={submit} loading={busy} disabled={!f.title.trim() || !folderId}>
             Create & open editor
           </Button>
         </>
@@ -291,7 +294,7 @@ function NewWayDialog({ open, onClose, folders, defaultFolder }: { open: boolean
         <Textarea value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
       </Field>
       <Field label="Folder">
-        <Select value={f.folderId} onChange={(e) => setF({ ...f, folderId: e.target.value })}>
+        <Select value={folderId} onChange={(e) => setF({ ...f, folderId: e.target.value })}>
           {editable.map((x) => (
             <option key={x.id} value={x.id}>
               {x.name}
