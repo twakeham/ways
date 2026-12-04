@@ -183,7 +183,7 @@ test.describe.serial('Phase 1 journeys', () => {
     await expect(page.getByText('Published as v1')).toBeVisible();
   });
 
-  test('author sets a periodic review interval, which applies once an approver approves', async ({ browser }) => {
+  test('author sets a periodic review interval, approves it, then completes a periodic review sign-off', async ({ browser }) => {
     const author = await signIn(browser, 'author');
     await author.getByRole('link', { name: new RegExp(WAY) }).click();
     await author.getByLabel('Review interval').selectOption({ label: 'Every 1 year' });
@@ -200,6 +200,22 @@ test.describe.serial('Phase 1 journeys', () => {
     await author.reload();
     await expect(author.getByText(/Every 1 year · last approved .* · next due/)).toBeVisible();
     await expect(author.getByText('Reviewed', { exact: true }).first()).toBeVisible();
+
+    // Periodic review with no changes: the author starts it, an approver signs it off (no new version).
+    await author.getByRole('button', { name: 'Start periodic review' }).click();
+    await author.getByRole('dialog').getByLabel('Note for the approver').fill('Still accurate');
+    await author.getByRole('dialog').getByRole('button', { name: 'Send to approvers' }).click();
+    await expect(author.getByText('Periodic review sent to approvers')).toBeVisible();
+
+    await approver.goto('/reviews');
+    await approver.getByRole('link', { name: new RegExp(`${WAY}.*Periodic review of v1`) }).click();
+    await expect(approver.getByText('No changes since v1')).toBeVisible();
+    await approver.getByRole('button', { name: 'Sign off' }).click();
+    await expect(approver.getByText('Signed off — next review scheduled')).toBeVisible();
+
+    await author.reload();
+    await expect(author.getByRole('button', { name: 'Start periodic review' })).toBeVisible();
+    await expect(author.getByRole('tab', { name: 'Versions (1)' })).toBeVisible();
   });
 
   test('follower finds, runs, resumes and completes the Way', async ({ browser }) => {

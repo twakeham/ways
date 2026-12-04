@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { CalendarClock, Send } from 'lucide-react';
+import { CalendarClock, ClipboardCheck, Send } from 'lucide-react';
 import { patch, post } from '../lib/api';
-import { formatDate } from '../lib/utils';
-import { Badge, Button, ErrorBox, Field, Input, Select, Textarea, useToast } from '../components/ui';
+import { cn, formatDay } from '../lib/utils';
+import { Badge, Button, ErrorBox, Field, Input, Modal, Select, Textarea, useToast } from '../components/ui';
 import { describeInterval, REVIEW_PRESETS, useDirectory, useFolders } from '../components/folders';
 
 export type ReviewState = 'none' | 'not_published' | 'ok' | 'due_soon' | 'overdue';
@@ -21,6 +21,9 @@ export interface WayReview {
   responsibleType: ResponsibleType;
   responsibleId: string | null;
   responsibleName: string;
+  isResponsible: boolean;
+  canStart: boolean;
+  draftHasChanges: boolean;
 }
 
 interface DetailsWay {
@@ -40,7 +43,7 @@ export function ReviewStateBadge({ review }: { review: Pick<WayReview, 'state' |
     case 'overdue':
       return <Badge color="red">Review overdue</Badge>;
     case 'due_soon':
-      return <Badge color="amber">Review due {review.dueAt ? formatDate(review.dueAt) : 'soon'}</Badge>;
+      return <Badge color="amber">Review due {review.dueAt ? formatDay(review.dueAt) : 'soon'}</Badge>;
     case 'ok':
       return <Badge color="green">Reviewed</Badge>;
     default:
@@ -171,6 +174,7 @@ function ReviewSettings({ way }: { way: DetailsWay }) {
         <ReviewStateBadge review={r} />
       </h3>
       <ReviewStatusLine review={r} />
+      {r.canStart && <StartPeriodicReview wayId={way.id} review={r} />}
 
       <fieldset disabled={!!pending} className="mt-3 disabled:opacity-60">
         <Field label="Review interval">
@@ -258,11 +262,83 @@ export function ReviewStatusLine({ review: r }: { review: WayReview }) {
   let when: string;
   if (r.state === 'none') when = 'Not under periodic review.';
   else if (r.state === 'not_published') when = `${describeInterval(r.effectiveMonths)}, starting when first published.`;
-  else when = `${describeInterval(r.effectiveMonths)} · last approved ${formatDate(r.lastApprovedAt!)} · next due ${formatDate(r.dueAt!)}`;
+  else when = `${describeInterval(r.effectiveMonths)} · last approved ${formatDay(r.lastApprovedAt!)} · next due ${formatDay(r.dueAt!)}`;
   return (
     <p className="text-sm text-slate-600 dark:text-slate-300">
       {when}
       {r.state !== 'none' && <span className="block text-xs text-slate-500">{who}</span>}
     </p>
+  );
+}
+
+/** Starts a periodic review: submit the Way (unchanged → approver signs off; with draft edits → new version). */
+function StartPeriodicReview({ wayId, review: r }: { wayId: string; review: WayReview }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const urgent = r.state === 'due_soon' || r.state === 'overdue';
+  const submit = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await post(`/ways/${wayId}/reviews`, { periodic: true, note });
+      await qc.invalidateQueries();
+      setOpen(false);
+      toast('Periodic review sent to approvers', 'success');
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <div className={cn('mt-3 rounded-md p-3', urgent && r.isResponsible ? 'border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950' : 'bg-slate-50 dark:bg-slate-800/50')}>
+        {urgent && r.isResponsible && (
+          <p className="mb-2 text-sm font-medium text-amber-900 dark:text-amber-200">
+            {r.state === 'overdue' ? 'This review is overdue' : 'This review is due soon'} — you’re responsible for starting it.
+          </p>
+        )}
+        <Button variant={urgent ? 'primary' : 'outline'} onClick={() => setOpen(true)}>
+          <ClipboardCheck className="h-4 w-4" /> Start periodic review
+        </Button>
+      </div>
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Start periodic review"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={submit} loading={busy}>
+              Send to approvers
+            </Button>
+          </>
+        }
+      >
+        {r.draftHasChanges ? (
+          <p className="mb-3 rounded-md border border-sky-200 bg-sky-50 p-2 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950 dark:text-sky-200">
+            The draft has edits that aren’t published yet. They’ll be included in this review and published as a new version if approved.
+          </p>
+        ) : (
+          <p className="mb-3 text-sm text-slate-600 dark:text-slate-300">
+            Check the Way is still accurate. If nothing needs to change, send it as it is — an approver signs it off and the next review is scheduled. To make changes first,{' '}
+            <Link to={`/w/${wayId}/edit`} className="text-accent hover:underline">
+              edit the flow
+            </Link>{' '}
+            and then start the review.
+          </p>
+        )}
+        <Field label="Note for the approver">
+          <Textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Reviewed with the waste team — still accurate" />
+        </Field>
+        <ErrorBox error={error} />
+      </Modal>
+    </>
   );
 }

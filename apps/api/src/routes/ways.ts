@@ -7,7 +7,8 @@ import { prisma } from '../db';
 import { type AuthUser, isAdmin, requireUser } from '../lib/auth';
 import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
 import { approverIds, audit, notify } from '../lib/events';
-import { folderMap, RESPONSIBLE_TYPES, responsibleName, reviewSchedule } from '../lib/review';
+import { folderMap, RESPONSIBLE_TYPES, responsibleName, responsibleUserIds, reviewLeadDays, reviewSchedule } from '../lib/review';
+import { hasChanges } from './reviews';
 import { atLeast, canViewWay, folderAccess, loadWay, requireFolder } from '../lib/permissions';
 import { storage } from '../lib/storage';
 import { parse } from '../lib/validate';
@@ -36,6 +37,7 @@ export async function refreshSearchText(wayId: string) {
 
 async function listWays(user: AuthUser, q: { folderId?: string; tag?: string; q?: string; includeArchived?: boolean }) {
   const { levels, archived } = await folderAccess(user);
+  const [folders, lead] = await Promise.all([folderMap(), reviewLeadDays()]);
   let ids: string[] | undefined;
   const snippets = new Map<string, string>();
   if (q.q?.trim()) {
@@ -85,6 +87,8 @@ async function listWays(user: AuthUser, q: { folderId?: string; tag?: string; q?
         updatedAt: w.updatedAt,
         canEdit,
         draftState: canEdit ? w.draft?.state : undefined,
+        // Periodic-review state is shown to people who can edit (not to followers).
+        review: canEdit ? (({ state, dueAt }) => ({ state, dueAt }))(reviewSchedule(w, folders, new Date(), lead)) : undefined,
         snippet: snippets.get(w.id),
       };
     });
@@ -138,7 +142,7 @@ export async function wayRoutes(app: FastifyInstance) {
     const { id } = req.params as { id: string };
     const { way, level } = await loadWay(user, id);
     const canEdit = atLeast(level, 'edit');
-    const [tags, owner, versions, draft, pendingReviews, lastReview, folders, responsible] = await Promise.all([
+    const [tags, owner, versions, draft, pendingReviews, lastReview, folders, responsible, lead, responsibleIds] = await Promise.all([
       prisma.wayTag.findMany({ where: { wayId: id }, include: { tag: true } }),
       prisma.user.findUnique({ where: { id: way.ownerId }, select: { name: true } }),
       prisma.version.findMany({ where: { wayId: id }, orderBy: { number: 'desc' }, select: { number: true, title: true, publishedAt: true, publishedById: true, submittedById: true } }),
@@ -147,11 +151,15 @@ export async function wayRoutes(app: FastifyInstance) {
       canEdit ? prisma.review.findFirst({ where: { wayId: id, kind: { not: 'settings' }, status: { in: ['approved', 'rejected'] } }, orderBy: { decidedAt: 'desc' } }) : null,
       folderMap(),
       responsibleName(way),
+      reviewLeadDays(),
+      responsibleUserIds(way),
     ]);
     const userIds = [...new Set([...versions.flatMap((v) => [v.publishedById, v.submittedById]), draft?.lockedById, lastReview?.reviewerId].filter(Boolean) as string[])];
     const names = new Map((await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
-    const schedule = reviewSchedule(way, folders);
+    const schedule = reviewSchedule(way, folders, new Date(), lead);
     const pendingSettings = pendingReviews.find((r) => r.kind === 'settings');
+    const pendingChange = pendingReviews.find((r) => r.kind !== 'settings');
+    const canStartPeriodic = canEdit && !!way.latestVersion && schedule.effectiveMonths > 0 && draft?.state === 'editing' && !pendingChange;
     return {
       id: way.id,
       title: way.title,
@@ -169,6 +177,10 @@ export async function wayRoutes(app: FastifyInstance) {
         responsibleType: way.reviewResponsibleType,
         responsibleId: way.reviewResponsibleId,
         responsibleName: responsible,
+        isResponsible: responsibleIds.includes(user.id),
+        canStart: canStartPeriodic,
+        // The draft has unpublished edits that a periodic review would include.
+        draftHasChanges: canStartPeriodic ? await hasChanges(id, way.latestVersion!, draft!.graph as unknown as FlowGraph, way.title) : false,
       },
       versions: versions.map((v) => ({ ...v, publishedByName: names.get(v.publishedById), submittedByName: names.get(v.submittedById) })),
       draft: draft
@@ -178,7 +190,7 @@ export async function wayRoutes(app: FastifyInstance) {
             lock: lockActive(draft) ? { userId: draft.lockedById, userName: names.get(draft.lockedById!), expiresAt: draft.lockExpiresAt } : null,
           }
         : undefined,
-      pendingReview: pendingReviews.find((r) => r.kind !== 'settings') ?? null,
+      pendingReview: pendingChange ?? null,
       pendingSettingsReview: pendingSettings ? { id: pendingSettings.id, settings: pendingSettings.settings } : null,
       lastDecision: lastReview
         ? { status: lastReview.status, comment: lastReview.comment, reviewerName: names.get(lastReview.reviewerId ?? ''), decidedAt: lastReview.decidedAt, reviewId: lastReview.id }

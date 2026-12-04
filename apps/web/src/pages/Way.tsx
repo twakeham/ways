@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Archive, ArchiveRestore, Download, Eye, FlaskConical, Lock, Pencil, Play, PlayCircle } from 'lucide-react';
 import { get, post, del, errorMessage } from '../lib/api';
-import { formatDate, timeAgo } from '../lib/utils';
+import { formatDate, formatDay, timeAgo } from '../lib/utils';
 import { Badge, Button, Card, ErrorBox, PageLoading, Select, Tabs, useToast } from '../components/ui';
 import { ReviewStateBadge, WayDetailsPanel, type ResponsibleType, type WayReview } from './WayDetailsPanel';
 
@@ -79,7 +79,7 @@ export function WayPage() {
           {way.description && <p className="mt-2 text-slate-600 dark:text-slate-300">{way.description}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
             <span>Owner: {way.ownerName}</span>
-            {way.review.lastApprovedAt && <span>· Last reviewed {formatDate(way.review.lastApprovedAt)}</span>}
+            {way.review.lastApprovedAt && <span>· Last reviewed {formatDay(way.review.lastApprovedAt)}</span>}
             {way.tags.map((t) => (
               <Badge key={t}>{t}</Badge>
             ))}

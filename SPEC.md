@@ -384,7 +384,7 @@ type FlowEdge = {
 9. Edit locking; in-app notifications; audit log.
 10. Branding settings (name, logo, accent colour), light/dark mode; run retention setting and nightly cleanup job.
 
-### Phase 1b — Governance & administration
+### Phase 1b — Governance & administration *(built)*
 1. Admin → Folders: nested folder tree with owner, description, icon, default review interval, archive/restore, drag to move/reorder; owners/managers administer their subtree.
 2. Folder permissions as View & run / Create & edit / Manage for users, groups or everyone (group membership enough to edit), additive inheritance with break.
 3. Way details inline on the Authoring panel; review settings changes via settings-change review.

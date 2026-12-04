@@ -63,6 +63,22 @@ export async function folderMap(): Promise<Map<string, FolderLite>> {
   return new Map(folders.map((f) => [f.id, f]));
 }
 
+/** Admin setting: how many days before the due date reminders start (and "due soon" begins). */
+export async function reviewLeadDays(): Promise<number> {
+  return (await prisma.settings.findUnique({ where: { id: 1 }, select: { reviewLeadDays: true } }))?.reviewLeadDays ?? DEFAULT_REVIEW_LEAD_DAYS;
+}
+
+/** Names for responsible parties, for listing many Ways at once. */
+export async function responsibleNamer() {
+  const [users, groups] = await Promise.all([prisma.user.findMany({ select: { id: true, name: true } }), prisma.userGroup.findMany({ select: { id: true, name: true } })]);
+  const u = new Map(users.map((x) => [x.id, x.name]));
+  const g = new Map(groups.map((x) => [x.id, x.name]));
+  return (way: { ownerId: string; reviewResponsibleType: string; reviewResponsibleId: string | null }) =>
+    way.reviewResponsibleType === 'group' && way.reviewResponsibleId
+      ? (g.get(way.reviewResponsibleId) ?? 'Unknown group')
+      : (u.get(way.reviewResponsibleType === 'user' && way.reviewResponsibleId ? way.reviewResponsibleId : way.ownerId) ?? 'Unknown user');
+}
+
 /** User ids responsible for a Way's periodic review (owner, a named user, or a group's members). */
 export async function responsibleUserIds(way: { ownerId: string; reviewResponsibleType: string; reviewResponsibleId: string | null }): Promise<string[]> {
   if (way.reviewResponsibleType === 'user' && way.reviewResponsibleId) return [way.reviewResponsibleId];

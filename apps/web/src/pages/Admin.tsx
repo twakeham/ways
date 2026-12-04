@@ -8,6 +8,7 @@ import { cn, formatDate } from '../lib/utils';
 import { Badge, Button, Card, ErrorBox, Field, Input, Modal, PageLoading, useToast } from '../components/ui';
 import { useSession } from '../lib/session';
 import { FoldersAdmin } from './AdminFolders';
+import { ReviewSchedule } from './ReviewSchedule';
 
 interface UserRow {
   id: string;
@@ -50,6 +51,9 @@ export function AdminPage() {
         <NavLink to="/admin/folders" className={link}>
           Folders
         </NavLink>
+        <NavLink to="/admin/review-schedule" className={link}>
+          Review schedule
+        </NavLink>
         <NavLink to="/admin/settings" className={link}>
           Settings
         </NavLink>
@@ -61,6 +65,7 @@ export function AdminPage() {
         <Route path="users" element={<Users />} />
         <Route path="groups" element={<Groups />} />
         <Route path="folders" element={<FoldersAdmin />} />
+        <Route path="review-schedule" element={<ReviewSchedule />} />
         <Route path="settings" element={<SettingsPanel />} />
         <Route path="audit" element={<Audit />} />
         <Route path="*" element={<Navigate to="users" replace />} />
@@ -354,16 +359,16 @@ function Groups() {
 function SettingsPanel() {
   const qc = useQueryClient();
   const toast = useToast();
-  const q = useQuery({ queryKey: ['settings'], queryFn: () => get<{ appName: string; accentColor: string; runRetentionDays: number | null; logoUrl: string | null }>('/settings') });
-  const [f, setF] = useState({ appName: '', accentColor: '#4f46e5', runRetentionDays: '' });
+  const q = useQuery({ queryKey: ['settings'], queryFn: () => get<{ appName: string; accentColor: string; runRetentionDays: number | null; reviewLeadDays: number; logoUrl: string | null }>('/settings') });
+  const [f, setF] = useState({ appName: '', accentColor: '#4f46e5', runRetentionDays: '', reviewLeadDays: '30' });
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
-    if (q.data) setF({ appName: q.data.appName, accentColor: q.data.accentColor, runRetentionDays: q.data.runRetentionDays?.toString() ?? '' });
+    if (q.data) setF({ appName: q.data.appName, accentColor: q.data.accentColor, runRetentionDays: q.data.runRetentionDays?.toString() ?? '', reviewLeadDays: String(q.data.reviewLeadDays ?? 30) });
   }, [q.data]);
   const save = async () => {
     setError(null);
     try {
-      await patch('/settings', { appName: f.appName, accentColor: f.accentColor, runRetentionDays: f.runRetentionDays ? Number(f.runRetentionDays) : null });
+      await patch('/settings', { appName: f.appName, accentColor: f.accentColor, runRetentionDays: f.runRetentionDays ? Number(f.runRetentionDays) : null, reviewLeadDays: Number(f.reviewLeadDays) || 30 });
       await qc.invalidateQueries();
       toast('Settings saved', 'success');
     } catch (e) {
@@ -418,6 +423,10 @@ function SettingsPanel() {
       <h2 className="mb-3 mt-6 font-semibold">Data retention</h2>
       <Field label="Delete finished runs after (days)" hint="Leave blank to keep runs forever. Applies to completed and abandoned runs. Runs are marked abandoned after 30 days of inactivity.">
         <Input type="number" min={1} className="w-40" value={f.runRetentionDays} onChange={(e) => setF({ ...f, runRetentionDays: e.target.value })} placeholder="Forever" />
+      </Field>
+      <h2 className="mb-3 mt-6 font-semibold">Periodic review</h2>
+      <Field label="Start reminders this many days before a review is due" hint="Responsible people are reminded then, on the due date, and weekly while overdue. Ways in this window show as “Review due soon”.">
+        <Input type="number" min={1} max={365} className="w-40" value={f.reviewLeadDays} onChange={(e) => setF({ ...f, reviewLeadDays: e.target.value })} />
       </Field>
       <ErrorBox error={error} />
       <Button className="mt-2" onClick={save}>

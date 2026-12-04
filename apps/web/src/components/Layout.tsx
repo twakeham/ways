@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, BookOpen, CheckSquare, ClipboardList, LogOut, Moon, Settings, Sun, User } from 'lucide-react';
 import { get, patch, post } from '../lib/api';
 import { applyTheme, useSession } from '../lib/session';
-import { cn, timeAgo } from '../lib/utils';
+import { cn, formatDay, timeAgo } from '../lib/utils';
 import { Button } from './ui';
 
 export function Brand({ className }: { className?: string }) {
@@ -37,11 +37,34 @@ function describe(n: Notification): { text: string; href: string } {
   const p = n.payload;
   switch (n.type) {
     case 'review_submitted':
-      return { text: `${p.byName} submitted “${p.wayTitle}” for review`, href: `/reviews/${p.reviewId}` };
+      return {
+        text:
+          p.kind === 'settings'
+            ? `${p.byName} proposed new review settings for “${p.wayTitle}”`
+            : p.kind === 'periodic'
+              ? `${p.byName} submitted the periodic review of “${p.wayTitle}”`
+              : `${p.byName} submitted “${p.wayTitle}” for review`,
+        href: `/reviews/${p.reviewId}`,
+      };
     case 'review_approved':
-      return { text: `${p.byName} approved “${p.wayTitle}” — published as v${p.version}`, href: `/w/${p.wayId}` };
+      return {
+        text:
+          p.kind === 'settings'
+            ? `${p.byName} approved the new review settings for “${p.wayTitle}”`
+            : p.signedOff
+              ? `${p.byName} signed off the periodic review of “${p.wayTitle}”`
+              : `${p.byName} approved “${p.wayTitle}” — published as v${p.version}`,
+        href: `/w/${p.wayId}`,
+      };
     case 'review_rejected':
       return { text: `${p.byName} requested changes to “${p.wayTitle}”: ${p.comment}`, href: `/w/${p.wayId}` };
+    case 'review_due':
+      return {
+        text: p.overdue
+          ? `The periodic review of “${p.wayTitle}” is overdue (was due ${formatDay(p.dueAt)})`
+          : `The periodic review of “${p.wayTitle}” is due ${formatDay(p.dueAt)}`,
+        href: `/w/${p.wayId}`,
+      };
     case 'lock_broken':
       return { text: `${p.byName} took over editing of “${p.wayTitle}”`, href: `/w/${p.wayId}` };
     default:

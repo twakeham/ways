@@ -7,6 +7,7 @@ import { useSession } from '../lib/session';
 import { cn, timeAgo } from '../lib/utils';
 import { Badge, Button, Card, EmptyState, ErrorBox, Field, Input, Modal, PageLoading, Select, Textarea } from '../components/ui';
 import { FolderIcon, FolderSettingsDialog, useFolders, type FolderRow } from '../components/folders';
+import { ReviewStateBadge, type ReviewState } from './WayDetailsPanel';
 
 export { useFolders, type FolderRow };
 
@@ -23,6 +24,8 @@ export interface WayRow {
   canEdit: boolean;
   draftState?: string;
   snippet?: string;
+  /** Periodic-review state (editors only). */
+  review?: { state: ReviewState; dueAt: string | null };
 }
 
 
@@ -226,6 +229,7 @@ function WayCard({ way, folderName }: { way: WayRow; folderName?: string }) {
             <Badge color="amber">Unpublished</Badge>
           )}
           {way.draftState === 'in_review' && <Badge color="blue">In review</Badge>}
+          {(way.review?.state === 'due_soon' || way.review?.state === 'overdue') && <ReviewStateBadge review={way.review} />}
         </div>
         {way.description && <p className="mt-1 line-clamp-2 text-sm text-slate-600 dark:text-slate-400">{way.description}</p>}
         {way.snippet && <Snippet text={way.snippet} />}

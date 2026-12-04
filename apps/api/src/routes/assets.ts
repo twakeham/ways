@@ -106,6 +106,7 @@ export async function assetRoutes(app: FastifyInstance) {
         appName: z.string().trim().min(1).max(60).optional(),
         accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a hex colour like #4f46e5').optional(),
         runRetentionDays: z.number().int().min(1).max(36500).nullable().optional(),
+        reviewLeadDays: z.number().int().min(1).max(365).optional(),
       }),
       req.body,
     );

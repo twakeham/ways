@@ -8,6 +8,12 @@ export function formatDate(d: string | Date | null | undefined) {
   return new Date(d).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** Date only (e.g. review due dates). */
+export function formatDay(d: string | Date | null | undefined) {
+  if (!d) return '';
+  return new Date(d).toLocaleDateString(undefined, { dateStyle: 'medium' });
+}
+
 export function timeAgo(d: string | Date) {
   const s = (Date.now() - new Date(d).getTime()) / 1000;
   if (s < 60) return 'just now';

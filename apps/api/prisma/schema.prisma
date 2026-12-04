@@ -254,6 +254,8 @@ model Settings {
   logoAssetId      String?
   accentColor      String  @default("#4f46e5")
   runRetentionDays Int?
+  /// Days before a periodic review is due that reminders start.
+  reviewLeadDays   Int     @default(30)
 }
 
 model AuditLog {

@@ -42,7 +42,13 @@ export function ReviewsPage() {
                 {r.kind === 'settings' ? (
                   <Badge color="blue">Review settings</Badge>
                 ) : (
-                  <Badge>{r.baseVersionNumber ? `v${r.baseVersionNumber} → v${r.baseVersionNumber + 1}` : 'First version'}</Badge>
+                  <>
+                    {r.kind === 'periodic' ? (
+                      <Badge color="accent">Periodic review of v{r.baseVersionNumber}</Badge>
+                    ) : (
+                      <Badge>{r.baseVersionNumber ? `v${r.baseVersionNumber} → v${r.baseVersionNumber + 1}` : 'First version'}</Badge>
+                    )}
+                  </>
                 )}
                 <span className="ml-auto text-xs text-slate-500">
                   by {r.submittedByName} · {formatDate(r.createdAt)}
@@ -122,7 +128,7 @@ export function ReviewDetailPage() {
     setBusy(action);
     try {
       const r = await post<any>(`/reviews/${reviewId}/${action}`, action === 'withdraw' ? {} : { comment });
-      toast(action === 'approve' ? `Published as v${r.version}` : action === 'reject' ? 'Changes requested' : 'Review withdrawn', 'success');
+      toast(action === 'approve' ? (r.signedOff ? 'Signed off — next review scheduled' : `Published as v${r.version}`) : action === 'reject' ? 'Changes requested' : 'Review withdrawn', 'success');
       await qc.invalidateQueries();
       nav(action === 'withdraw' ? `/w/${data.wayId}` : '/reviews');
     } catch (e) {
@@ -144,7 +150,12 @@ export function ReviewDetailPage() {
             {data.title}
           </Link>
           <ReviewStatus status={data.status} />
-          <Badge>{data.baseVersionNumber ? `v${data.baseVersionNumber} → v${data.baseVersionNumber + 1}` : 'First version'}</Badge>
+          {data.kind === 'periodic' && <Badge color="accent">Periodic review</Badge>}
+          {data.kind === 'periodic' && data.noChanges ? (
+            <Badge>No changes since v{data.baseVersionNumber}</Badge>
+          ) : (
+            <Badge>{data.baseVersionNumber ? `v${data.baseVersionNumber} → v${data.baseVersionNumber + 1}` : 'First version'}</Badge>
+          )}
           {data.baseTitle && data.baseTitle !== data.title && <Badge color="amber">Renamed from “{data.baseTitle}”</Badge>}
           <span className="text-sm text-slate-500">
             Submitted by {data.submittedByName} · {formatDate(data.createdAt)}
@@ -199,10 +210,15 @@ export function ReviewDetailPage() {
           {data.canDecide && (
             <Card className="mb-4 p-3">
               <h3 className="mb-2 text-sm font-semibold">Your decision</h3>
+              {data.noChanges && (
+                <p className="mb-2 text-sm text-slate-600 dark:text-slate-300">
+                  Nothing has changed since v{data.baseVersionNumber}. Signing off confirms the Way is still accurate and schedules the next review — no new version is published.
+                </p>
+              )}
               <Textarea placeholder="Comment (required when requesting changes)" value={comment} onChange={(e) => setComment(e.target.value)} />
               <div className="mt-2 flex gap-2">
                 <Button onClick={() => decide('approve')} loading={busy === 'approve'} className="flex-1">
-                  <CheckCircle2 className="h-4 w-4" /> Approve & publish
+                  <CheckCircle2 className="h-4 w-4" /> {data.noChanges ? 'Sign off' : 'Approve & publish'}
                 </Button>
                 <Button variant="danger" onClick={() => decide('reject')} loading={busy === 'reject'} disabled={!comment.trim()} className="flex-1">
                   <XCircle className="h-4 w-4" /> Request changes
